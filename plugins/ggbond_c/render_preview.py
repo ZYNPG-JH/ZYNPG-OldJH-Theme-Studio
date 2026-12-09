@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Render a 1024x600 preview PNG by loading compiled theme_ggbond (.so/.dll) via MiniDashHostApi."""
+from __future__ import annotations
+
+import argparse
+import ctypes as ct
+import math
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+MINIDASH_PLUGIN_ABI_VERSION = 0x00010001
+
+MD_ALIGN_LEFT = 0
+MD_ALIGN_CENTER = 1
+MD_ALIGN_RIGHT = 2
+
+MD_FONT_REGULAR = 0
+MD_FONT_BOLD = 1
+MD_FONT_HEAVY = 2
+
+MD_FLAG_BLE_CONNECTED = 1 << 0
+MD_FLAG_SOC_VALID = 1 << 1
+MD_FLAG_RANGE_VALID = 1 << 2
+MD_FLAG_TPMS_F_VALID = 1 << 3
+MD_FLAG_TPMS_R_VALID = 1 << 4
+MD_FLAG_TURN_LEFT = 1 << 5
+MD_FLAG_TURN_RIGHT = 1 << 6
+MD_FLAG_CRUISE = 1 << 7
+MD_FLAG_FAULT = 1 << 8
+MD_FLAG_CHARGING = 1 << 9
+MD_FLAG_PHONE_CHG = 1 << 10
+MD_FLAG_PHONE_VALID = 1 << 11
+MD_FLAG_HDG_VALID = 1 << 12
+MD_FLAG_RTC_VALID = 1 << 13
+MD_FLAG_POWER_VALID = 1 << 14
+MD_FLAG_SHOW_TIRE = 1 << 15
+
+
+class MiniDashTelemetry(ct.Structure):
+    _fields_ = [
+        ("now_ms", ct.c_uint32),
+        ("dt_ms", ct.c_uint32),
+        ("screen_w", ct.c_uint16),
+        ("screen_h", ct.c_uint16),
+        ("speed_kmh", ct.c_float),
+        ("max_speed_kmh", ct.c_float),
+        ("avg_speed_kmh", ct.c_float),
+        ("scale_max_kmh", ct.c_float),
+        ("soc_pct", ct.c_int32),
+        ("power_w", ct.c_int32),
+        ("peak_power_w", ct.c_int32),
+        ("batt_voltage_v", ct.c_float),
+        ("batt_current_a", ct.c_float),
+        ("batt_temp_c", ct.c_float),
+        ("batt_vdiff_v", ct.c_float),
+        ("motor_temp_c", ct.c_int32),
+        ("controller_temp_c", ct.c_int32),
+        ("lean_deg", ct.c_float),
+        ("odo_km", ct.c_float),
+        ("trip_km", ct.c_float),
+        ("trip_duration_sec", ct.c_int32),
+        ("range_km", ct.c_float),
+        ("front_bar", ct.c_float),
+        ("front_temp_c", ct.c_int32),
+        ("rear_bar", ct.c_float),
+        ("rear_temp_c", ct.c_int32),
+        ("heading_deg", ct.c_int32),
+        ("phone_batt_pct", ct.c_uint8),
+        ("gear", ct.c_uint8),
+        ("driving_mode", ct.c_uint8),
+        ("clock_hour", ct.c_uint8),
+        ("clock_min", ct.c_uint8),
+        ("date_month", ct.c_uint8),
+        ("date_day", ct.c_uint8),
+        ("weekday", ct.c_uint8),
+        ("flags", ct.c_uint32),
+        ("accent_primary", ct.c_uint32),
+        ("accent_gold", ct.c_uint32),
+        ("callsign", ct.c_char * 48),
+    ]
+
+
+FN_CLEAR_GRAD_V3 = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_uint32, ct.c_uint32, ct.c_uint32)
+FN_FILL_GRAD_H = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32, ct.c_uint32
+)
+FN_FILL_RRECT = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32
+)
+FN_STROKE_RRECT = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32
+)
+FN_FILL_CIRCLE = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32)
+FN_STROKE_CIRCLE = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32)
+FN_DRAW_LINE = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32
+)
+FN_DRAW_ARC = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32, ct.c_uint8
+)
+FN_FILL_TRI = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32
+)
+FN_RADIAL_GLOW = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_uint32)
+FN_DRAW_TEXT = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_float, ct.c_float, ct.c_float, ct.c_uint8, ct.c_uint8, ct.c_uint8, ct.c_uint32, ct.c_char_p
+)
+FN_MEASURE_TEXT = ct.CFUNCTYPE(ct.c_float, ct.c_void_p, ct.c_float, ct.c_uint8, ct.c_char_p)
+FN_FIND_SPRITE = ct.CFUNCTYPE(ct.c_int32, ct.c_void_p, ct.c_char_p)
+FN_DRAW_SPRITE_CIRCLE = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_int32, ct.c_float, ct.c_float, ct.c_float)
+
+
+class MiniDashHostApi(ct.Structure):
+    _fields_ = [
+        ("struct_size", ct.c_uint32),
+        ("clear_grad_v3", FN_CLEAR_GRAD_V3),
+        ("fill_grad_h", FN_FILL_GRAD_H),
+        ("fill_round_rect", FN_FILL_RRECT),
+        ("stroke_round_rect", FN_STROKE_RRECT),
+        ("fill_circle", FN_FILL_CIRCLE),
+        ("stroke_circle", FN_STROKE_CIRCLE),
+        ("draw_line", FN_DRAW_LINE),
+        ("draw_arc", FN_DRAW_ARC),
+        ("fill_triangle", FN_FILL_TRI),
+        ("draw_radial_glow", FN_RADIAL_GLOW),
+        ("draw_text", FN_DRAW_TEXT),
+        ("measure_text_w", FN_MEASURE_TEXT),
+        ("find_sprite", FN_FIND_SPRITE),
+        ("draw_sprite_circle", FN_DRAW_SPRITE_CIRCLE),
+    ]
+
+
+FN_ON_INIT = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, ct.c_void_p, ct.POINTER(MiniDashHostApi))
+FN_ON_RENDER = ct.CFUNCTYPE(
+    None, ct.c_void_p, ct.c_void_p, ct.POINTER(MiniDashHostApi), ct.POINTER(MiniDashTelemetry)
+)
+
+
+class MiniDashThemePlugin(ct.Structure):
+    _fields_ = [
+        ("abi_version", ct.c_uint32),
+        ("id", ct.c_char_p),
+        ("name", ct.c_char_p),
+        ("state_size", ct.c_uint32),
+        ("on_init", FN_ON_INIT),
+        ("on_render", FN_ON_RENDER),
+    ]
+
+
+def argb_to_rgba(argb: int) -> tuple[int, int, int, int]:
+    return ((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF, (argb >> 24) & 0xFF)
+
+
+def find_font_path(bold: bool) -> str | None:
+    env_key = "ZTHEME_FONT_BOLD" if bold else "ZTHEME_FONT_MEDIUM"
+    if os.environ.get(env_key) and Path(os.environ[env_key]).is_file():
+        return os.environ[env_key]
+    candidates = (
+        [
+            "fonts/Alibaba-PuHuiTi-Bold.ttf",
+            r"C:\Windows\Fonts\msyhbd.ttc",
+            r"C:\Windows\Fonts\arialbd.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            "fonts/Alibaba-PuHuiTi-Medium.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\arial.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+    )
+    for p in candidates:
+        if Path(p).is_file():
+            return p
+    return None
+
+
+class PillowHost:
+    def __init__(self, width: int = 1024, height: int = 600, hero_path: Path | None = None):
+        self.ss = 2  # 2x supersampling for crisp anti-aliased preview
+        self.w = width
+        self.h = height
+        # RGB base + RGBA ImageDraw ensures Pillow performs real alpha compositing
+        self.img = Image.new("RGB", (width * self.ss, height * self.ss), (0, 0, 0))
+        self.draw = ImageDraw.Draw(self.img, "RGBA")
+        self.font_reg = find_font_path(False)
+        self.font_bold = find_font_path(True) or self.font_reg
+        self.font_cache: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+        self.sprites: dict[int, Image.Image] = {}
+        self.hero_path = hero_path
+
+    def _font(self, px: float, weight: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+        bold = weight >= MD_FONT_BOLD
+        sz = max(8, int(round(px * self.ss)))
+        key = (bold, sz)
+        if key not in self.font_cache:
+            fp = self.font_bold if bold else self.font_reg
+            self.font_cache[key] = ImageFont.truetype(fp, sz) if fp else ImageFont.load_default()
+        return self.font_cache[key]
+
+    def _blend_overlay(self, overlay: Image.Image) -> None:
+        self.img.paste(overlay, (0, 0), overlay)
+        self.draw = ImageDraw.Draw(self.img, "RGBA")
+
+    def build_api(self) -> tuple[MiniDashHostApi, list]:
+        ss = self.ss
+
+        def clear_grad_v3(_ctx, c_top, c_mid, c_bot):
+            rt, gt, bt, _ = argb_to_rgba(c_top)
+            rm, gm, bm, _ = argb_to_rgba(c_mid)
+            rb, gb, bb, _ = argb_to_rgba(c_bot)
+            H = self.h * ss
+            W = self.w * ss
+            for y in range(H):
+                t = y / max(1, H - 1)
+                if t < 0.5:
+                    k = t * 2.0
+                    c = (int(rt + (rm - rt) * k), int(gt + (gm - gt) * k), int(bt + (bm - bt) * k), 255)
+                else:
+                    k = (t - 0.5) * 2.0
+                    c = (int(rm + (rb - rm) * k), int(gm + (gb - gm) * k), int(bm + (bb - bm) * k), 255)
+                self.draw.line([(0, y), (W, y)], fill=c)
+
+        def fill_grad_h(_ctx, x, y, w, h, r, c_left, c_right):
+            if w <= 0 or h <= 0:
+                return
+            rl, gl, bl, al = argb_to_rgba(c_left)
+            rr, gr, br, ar = argb_to_rgba(c_right)
+            x0, y0 = int(round(x * ss)), int(round(y * ss))
+            pw, ph = max(1, int(round(w * ss))), max(1, int(round(h * ss)))
+            grad = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(grad, "RGBA")
+            for ix in range(pw):
+                k = ix / max(1, pw - 1)
+                c = (
+                    int(rl + (rr - rl) * k),
+                    int(gl + (gr - gl) * k),
+                    int(bl + (br - bl) * k),
+                    int(al + (ar - al) * k),
+                )
+                gd.line([(ix, 0), (ix, ph)], fill=c)
+            mask = Image.new("L", (pw, ph), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, pw - 1, ph - 1], radius=max(0, int(round(r * ss))), fill=255)
+            grad.putalpha(mask)
+            self.img.paste(grad, (x0, y0), grad)
+            self.draw = ImageDraw.Draw(self.img, "RGBA")
+
+        def fill_round_rect(_ctx, x, y, w, h, r, argb):
+            if w <= 0 or h <= 0:
+                return
+            self.draw.rounded_rectangle(
+                [x * ss, y * ss, (x + w) * ss, (y + h) * ss],
+                radius=max(0.0, r * ss),
+                fill=argb_to_rgba(argb),
+            )
+
+        def stroke_round_rect(_ctx, x, y, w, h, r, thick, argb):
+            if w <= 0 or h <= 0 or thick <= 0:
+                return
+            self.draw.rounded_rectangle(
+                [x * ss, y * ss, (x + w) * ss, (y + h) * ss],
+                radius=max(0.0, r * ss),
+                outline=argb_to_rgba(argb),
+                width=max(1, int(round(thick * ss))),
+            )
+
+        def fill_circle(_ctx, cx, cy, r, argb):
+            if r <= 0:
+                return
+            self.draw.ellipse(
+                [(cx - r) * ss, (cy - r) * ss, (cx + r) * ss, (cy + r) * ss],
+                fill=argb_to_rgba(argb),
+            )
+
+        def stroke_circle(_ctx, cx, cy, r, thick, argb):
+            if r <= 0 or thick <= 0:
+                return
+            self.draw.ellipse(
+                [(cx - r) * ss, (cy - r) * ss, (cx + r) * ss, (cy + r) * ss],
+                outline=argb_to_rgba(argb),
+                width=max(1, int(round(thick * ss))),
+            )
+
+        def draw_line(_ctx, x0, y0, x1, y1, thick, argb):
+            if thick <= 0:
+                return
+            self.draw.line(
+                [(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)],
+                fill=argb_to_rgba(argb),
+                width=max(1, int(round(thick * ss))),
+            )
+
+        def draw_arc(_ctx, cx, cy, r, thick, start_deg, sweep_deg, argb, round_cap):
+            if abs(sweep_deg) < 0.2 or r <= 0 or thick <= 0:
+                return
+            rgba = argb_to_rgba(argb)
+            steps = max(24, min(240, int(abs(sweep_deg) * r / 80.0)))
+            r_in = max(0.0, r - thick * 0.5)
+            r_out = r + thick * 0.5
+            outer_pts = []
+            inner_pts = []
+            for i in range(steps + 1):
+                ang = math.radians(start_deg + sweep_deg * (i / steps))
+                ca, sa = math.cos(ang), math.sin(ang)
+                outer_pts.append(((cx + ca * r_out) * ss, (cy + sa * r_out) * ss))
+                inner_pts.append(((cx + ca * r_in) * ss, (cy + sa * r_in) * ss))
+            poly = outer_pts + list(reversed(inner_pts))
+            if round_cap:
+                # Draw ribbon + round endcaps on a temp layer so translucent arcs don't double-blend at caps
+                ov = Image.new("RGBA", self.img.size, (0, 0, 0, 0))
+                od = ImageDraw.Draw(ov, "RGBA")
+                od.polygon(poly, fill=rgba)
+                cap_r = thick * 0.5 * ss
+                for deg in (start_deg, start_deg + sweep_deg):
+                    ang = math.radians(deg)
+                    px = (cx + math.cos(ang) * r) * ss
+                    py = (cy + math.sin(ang) * r) * ss
+                    od.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=rgba)
+                self._blend_overlay(ov)
+            else:
+                self.draw.polygon(poly, fill=rgba)
+
+        def fill_triangle(_ctx, x0, y0, x1, y1, x2, y2, argb):
+            self.draw.polygon(
+                [(x0 * ss, y0 * ss), (x1 * ss, y1 * ss), (x2 * ss, y2 * ss)],
+                fill=argb_to_rgba(argb),
+            )
+
+        def draw_radial_glow(_ctx, cx, cy, r, inner_argb):
+            if r <= 1:
+                return
+            ri, gi, bi, ai = argb_to_rgba(inner_argb)
+            ov = Image.new("RGBA", self.img.size, (0, 0, 0, 0))
+            od = ImageDraw.Draw(ov, "RGBA")
+            rings = 28
+            for i in range(rings, 0, -1):
+                frac = i / rings
+                rr = r * frac * ss
+                falloff = (1.0 - frac) ** 1.6
+                a = int(round(ai * falloff / 3.5))
+                if a > 0:
+                    od.ellipse(
+                        [cx * ss - rr, cy * ss - rr, cx * ss + rr, cy * ss + rr],
+                        fill=(ri, gi, bi, min(255, a)),
+                    )
+            self._blend_overlay(ov)
+
+        def draw_text(_ctx, x, y, px, weight, align, baseline_mid, argb, utf8_bytes):
+            if not utf8_bytes:
+                return
+            txt = utf8_bytes.decode("utf-8", errors="replace")
+            font = self._font(px, weight)
+            h_anc = "l" if align == MD_ALIGN_LEFT else ("m" if align == MD_ALIGN_CENTER else "r")
+            v_anc = "m" if baseline_mid else "t"
+            self.draw.text((x * ss, y * ss), txt, font=font, fill=argb_to_rgba(argb), anchor=f"{h_anc}{v_anc}")
+
+        def measure_text_w(_ctx, px, weight, utf8_bytes):
+            if not utf8_bytes:
+                return 0.0
+            txt = utf8_bytes.decode("utf-8", errors="replace")
+            font = self._font(px, weight)
+            return float(self.draw.textlength(txt, font=font)) / ss
+
+        def find_sprite(_ctx, name_bytes):
+            if not name_bytes or not self.hero_path or not self.hero_path.is_file():
+                return -1
+            if name_bytes.decode("utf-8", errors="replace") == "hero.png":
+                self.sprites[1] = Image.open(self.hero_path).convert("RGBA")
+                return 1
+            return -1
+
+        def draw_sprite_circle(_ctx, sprite_id, cx, cy, r):
+            spr = self.sprites.get(sprite_id)
+            if spr is None or r <= 0:
+                return
+            d = max(2, int(round(r * 2 * ss)))
+            resized = spr.resize((d, d), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (d, d), 0)
+            ImageDraw.Draw(mask).ellipse([0, 0, d - 1, d - 1], fill=255)
+            resized.putalpha(Image.composite(resized.getchannel("A"), Image.new("L", (d, d), 0), mask))
+            x0 = int(round((cx - r) * ss))
+            y0 = int(round((cy - r) * ss))
+            self.img.paste(resized, (x0, y0), resized)
+            self.draw = ImageDraw.Draw(self.img, "RGBA")
+
+        cbs = [
+            FN_CLEAR_GRAD_V3(clear_grad_v3),
+            FN_FILL_GRAD_H(fill_grad_h),
+            FN_FILL_RRECT(fill_round_rect),
+            FN_STROKE_RRECT(stroke_round_rect),
+            FN_FILL_CIRCLE(fill_circle),
+            FN_STROKE_CIRCLE(stroke_circle),
+            FN_DRAW_LINE(draw_line),
+            FN_DRAW_ARC(draw_arc),
+            FN_FILL_TRI(fill_triangle),
+            FN_RADIAL_GLOW(draw_radial_glow),
+            FN_DRAW_TEXT(draw_text),
+            FN_MEASURE_TEXT(measure_text_w),
+            FN_FIND_SPRITE(find_sprite),
+            FN_DRAW_SPRITE_CIRCLE(draw_sprite_circle),
+        ]
+        api = MiniDashHostApi(ct.sizeof(MiniDashHostApi), *cbs)
+        return api, cbs
+
+    def save(self, out_path: Path) -> None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        final = self.img.resize((self.w, self.h), Image.Resampling.LANCZOS)
+        final.save(out_path, "PNG")
+
+
+def compile_plugin(src: Path, tmp_dir: Path) -> Path:
+    ext = ".dll" if os.name == "nt" else ".so"
+    out = tmp_dir / f"layout_ggbond{ext}"
+    cmd = ["gcc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-shared"]
+    if os.name != "nt":
+        cmd.append("-fPIC")
+    cmd += [str(src), "-lm", "-o", str(out)]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Compile & render 1024x600 preview from theme_ggbond.c")
+    ap.add_argument("--src", type=Path, default=Path(__file__).resolve().parent / "theme_ggbond.c")
+    ap.add_argument("--lib", type=Path, default=None, help="Prebuilt .so/.dll path (skip gcc if given)")
+    ap.add_argument("--hero", type=Path, default=None, help="Optional hero.png for center medal")
+    ap.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "preview.png")
+    args = ap.parse_args()
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        lib_path = args.lib if args.lib else compile_plugin(args.src, Path(td))
+        dll = ct.CDLL(str(lib_path))
+        dll.minidash_theme_entry.argtypes = [ct.c_uint32]
+        dll.minidash_theme_entry.restype = ct.POINTER(MiniDashThemePlugin)
+
+        plugin_ptr = dll.minidash_theme_entry(MINIDASH_PLUGIN_ABI_VERSION)
+        if not plugin_ptr:
+            raise RuntimeError("minidash_theme_entry returned NULL (ABI mismatch)")
+        plugin = plugin_ptr.contents
+
+        host = PillowHost(1024, 600, args.hero)
+        api, _keep_refs = host.build_api()
+        state_buf = ct.create_string_buffer(plugin.state_size)
+        plugin.on_init(state_buf, None, ct.byref(api))
+
+        t = MiniDashTelemetry()
+        t.now_ms = 2400
+        t.dt_ms = 16
+        t.screen_w = 1024
+        t.screen_h = 600
+        t.speed_kmh = 58.0
+        t.max_speed_kmh = 64.0
+        t.avg_speed_kmh = 36.0
+        t.scale_max_kmh = 100.0
+        t.soc_pct = 84
+        t.power_w = 1900
+        t.peak_power_w = 3200
+        t.batt_voltage_v = 79.4
+        t.batt_current_a = 23.9
+        t.batt_temp_c = 32.0
+        t.batt_vdiff_v = 0.014
+        t.motor_temp_c = 48
+        t.odo_km = 1286.0
+        t.trip_km = 12.6
+        t.trip_duration_sec = 1260
+        t.range_km = 60.0
+        t.front_bar = 2.4
+        t.front_temp_c = 27
+        t.rear_bar = 2.6
+        t.rear_temp_c = 31
+        t.heading_deg = 128
+        t.phone_batt_pct = 86
+        t.gear = 1
+        t.driving_mode = 1
+        t.clock_hour = 11
+        t.clock_min = 19
+        t.date_month = 12
+        t.date_day = 7
+        t.weekday = 1
+        t.flags = (
+            MD_FLAG_BLE_CONNECTED
+            | MD_FLAG_SOC_VALID
+            | MD_FLAG_RANGE_VALID
+            | MD_FLAG_TPMS_F_VALID
+            | MD_FLAG_TPMS_R_VALID
+            | MD_FLAG_PHONE_VALID
+            | MD_FLAG_HDG_VALID
+            | MD_FLAG_RTC_VALID
+            | MD_FLAG_POWER_VALID
+            | MD_FLAG_SHOW_TIRE
+        )
+        t.callsign = b"GG BOND \xc2\xb7 FIVE ELEMENTS"
+
+        plugin.on_render(state_buf, None, ct.byref(api), ct.byref(t))
+        host.save(args.out)
+        print(f"[OK] Rendered {plugin.id.decode()} -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
