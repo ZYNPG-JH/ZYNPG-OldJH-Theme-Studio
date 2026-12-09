@@ -1,0 +1,15 @@
+target/
+build/
+out/
+*.keystore
+*.jks
+*.pdb
+*.exe
+*.apk
+*.idsig
+theme_studio/dist/
+theme_studio/previews/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
