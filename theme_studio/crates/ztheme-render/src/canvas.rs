@@ -38,37 +38,14 @@ impl Default for FontBank {
 
 impl FontBank {
     pub fn load_default() -> Self {
-        let mut bold_candidates: Vec<String> = Vec::new();
-        if let Ok(p) = std::env::var("ZTHEME_FONT_BOLD") {
-            bold_candidates.push(p);
-        }
-        bold_candidates.extend([
-            "fonts/Alibaba-PuHuiTi-Bold.ttf".into(),
-            r"C:\Windows\Fonts\msyhbd.ttc".into(),
-            r"C:\Windows\Fonts\arialbd.ttf".into(),
-            r"C:\Windows\Fonts\segoeui.ttf".into(),
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc".into(),
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc".into(),
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".into(),
-            "/System/Library/Fonts/PingFang.ttc".into(),
-            "/System/Library/Fonts/Helvetica.ttc".into(),
-        ]);
-        let mut med_candidates: Vec<String> = Vec::new();
-        if let Ok(p) = std::env::var("ZTHEME_FONT_MEDIUM") {
-            med_candidates.push(p);
-        }
-        med_candidates.extend([
-            "fonts/Alibaba-PuHuiTi-Medium.ttf".into(),
-            "fonts/Alibaba-PuHuiTi-Regular.ttf".into(),
-            r"C:\Windows\Fonts\msyh.ttc".into(),
-            r"C:\Windows\Fonts\arial.ttf".into(),
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into(),
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".into(),
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(),
-            "/System/Library/Fonts/PingFang.ttc".into(),
-            "/System/Library/Fonts/Helvetica.ttc".into(),
-        ]);
-        let load_first = |paths: &[String]| -> Option<Font> {
+        let bold_candidates = [
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ];
+        let med_candidates = [
+            r"C:\Windows\Fonts\arial.ttf",
+        ];
+        let load_first = |paths: &[&str]| -> Option<Font> {
             for p in paths {
                 if let Ok(bytes) = fs::read(p) {
                     if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
@@ -575,6 +552,188 @@ impl Canvas {
                 if a > 0 {
                     self.blend_pixel(px, py, [rgb[0], rgb[1], rgb[2], a]);
                 }
+            }
+        }
+    }
+
+    pub fn fill_quad(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, color: [u8; 4]) {
+        self.fill_triangle(x0, y0, x1, y1, x2, y2, color);
+        self.fill_triangle(x0, y0, x2, y2, x3, y3, color);
+    }
+
+    pub fn fill_arc_ring(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r_in: f32,
+        r_out: f32,
+        start_deg: f32,
+        end_deg: f32,
+        color: [u8; 4],
+    ) {
+        if r_out <= r_in || color[3] == 0 {
+            return;
+        }
+        let a_lo = start_deg.min(end_deg);
+        let a_hi = start_deg.max(end_deg);
+        let sweep = a_hi - a_lo;
+        if sweep < 0.2 {
+            return;
+        }
+        let full = sweep >= 359.5;
+        let pad = 2;
+        let x0 = ((cx - r_out).floor() as i32 - pad).max(0);
+        let y0 = ((cy - r_out).floor() as i32 - pad).max(0);
+        let x1 = ((cx + r_out).ceil() as i32 + pad).min(self.width as i32);
+        let y1 = ((cy + r_out).ceil() as i32 + pad).min(self.height as i32);
+
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let r = (dx * dx + dy * dy).sqrt();
+                let cov_r = (r - (r_in - 0.5)).clamp(0.0, 1.0).min((r_out + 0.5 - r).clamp(0.0, 1.0));
+                if cov_r <= 0.0 {
+                    continue;
+                }
+                let cov = if full {
+                    cov_r
+                } else {
+                    let mut deg = dy.atan2(dx) * 180.0 / PI;
+                    while deg < a_lo {
+                        deg += 360.0;
+                    }
+                    while deg >= a_lo + 360.0 {
+                        deg -= 360.0;
+                    }
+                    if deg <= a_hi {
+                        let edge_aa = (1.1 * (r.max(1.0) * PI / 180.0)).max(0.4);
+                        let d0 = (deg - a_lo) * (r * PI / 180.0);
+                        let d1 = (a_hi - deg) * (r * PI / 180.0);
+                        let cov_a = (d0 / edge_aa + 0.5).clamp(0.0, 1.0).min((d1 / edge_aa + 0.5).clamp(0.0, 1.0));
+                        cov_r * cov_a
+                    } else {
+                        0.0
+                    }
+                };
+                if cov > 0.0 {
+                    let a = ((color[3] as f32) * cov).round() as u8;
+                    self.blend_pixel(px, py, [color[0], color[1], color[2], a]);
+                }
+            }
+        }
+    }
+
+    pub fn draw_text_glow(
+        &mut self,
+        fonts: &mut FontBank,
+        x: f32,
+        y: f32,
+        px: f32,
+        stretch_x: f32,
+        text_col: [u8; 4],
+        glow_col: [u8; 4],
+        align: TextAlign,
+        text: &str,
+    ) {
+        if glow_col[3] > 0 {
+            let layers = [(8.0, 0.10), (5.0, 0.16), (2.5, 0.24)];
+            for (r, mul) in layers {
+                let ga = ((glow_col[3] as f32) * mul).round().clamp(1.0, 255.0) as u8;
+                let gc = [glow_col[0], glow_col[1], glow_col[2], ga];
+                for (ox, oy) in [(-r, 0.0), (r, 0.0), (0.0, -r), (0.0, r)] {
+                    self.draw_text_wide(fonts, x + ox, y + oy, px, stretch_x, gc, align, true, text);
+                }
+            }
+        }
+        self.draw_text_wide(fonts, x, y, px, stretch_x, text_col, align, true, text);
+    }
+
+    pub fn blit_png_box(
+        &mut self,
+        png_bytes: &[u8],
+        dx: f32,
+        dy: f32,
+        dw: f32,
+        dh: f32,
+        radius: f32,
+        rot_deg: Option<f32>,
+        clip_frac: Option<f32>,
+    ) {
+        if dw <= 1.0 || dh <= 1.0 {
+            return;
+        }
+        let Ok(dec) = png::Decoder::new(Cursor::new(png_bytes)).read_info() else {
+            return;
+        };
+        let mut reader = dec;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let Ok(info) = reader.next_frame(&mut buf) else {
+            return;
+        };
+        let sw = info.width as usize;
+        let sh = info.height as usize;
+        if sw == 0 || sh == 0 {
+            return;
+        }
+        let channels = match info.color_type {
+            png::ColorType::Rgba => 4,
+            png::ColorType::Rgb => 3,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Grayscale => 1,
+            _ => return,
+        };
+        let src = &buf[..info.buffer_size()];
+        let rad = radius.min(dw * 0.5).min(dh * 0.5).max(0.0);
+        let x0 = (dx.floor() as i32).max(0);
+        let y0 = (dy.floor() as i32).max(0);
+        let clip_w = clip_frac.map(|f| dw * f.clamp(0.0, 1.0)).unwrap_or(dw);
+        let x1 = ((dx + clip_w).ceil() as i32).min(self.width as i32);
+        let y1 = ((dy + dh).ceil() as i32).min(self.height as i32);
+
+        let cx = dx + dw * 0.5;
+        let cy = dy + dh * 0.5;
+        let (cos_r, sin_r, is_rot) = if let Some(deg) = rot_deg {
+            let r = deg * PI / 180.0;
+            (r.cos(), r.sin(), true)
+        } else {
+            (1.0, 0.0, false)
+        };
+
+        for py in y0..y1 {
+            let fy = py as f32 + 0.5;
+            for px in x0..x1 {
+                let fx = px as f32 + 0.5;
+                if rad > 0.5 {
+                    let qx = (fx - cx).abs() - (dw * 0.5 - rad);
+                    let qy = (fy - cy).abs() - (dh * 0.5 - rad);
+                    let sdf = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
+                    if sdf > 0.5 {
+                        continue;
+                    }
+                }
+                let (u, v) = if is_rot {
+                    let lx = fx - cx;
+                    let ly = fy - cy;
+                    let rx = lx * cos_r + ly * sin_r;
+                    let ry = -lx * sin_r + ly * cos_r;
+                    (rx / dw + 0.5, ry / dh + 0.5)
+                } else {
+                    ((fx - dx) / dw, (fy - dy) / dh)
+                };
+                if u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0 {
+                    continue;
+                }
+                let sx = ((u * sw as f32) as usize).min(sw - 1);
+                let sy = ((v * sh as f32) as usize).min(sh - 1);
+                let si = (sy * sw + sx) * channels;
+                let col = match channels {
+                    4 => [src[si], src[si + 1], src[si + 2], src[si + 3]],
+                    3 => [src[si], src[si + 1], src[si + 2], 255],
+                    2 => [src[si], src[si], src[si], src[si + 1]],
+                    _ => [src[si], src[si], src[si], 255],
+                };
+                self.blend_pixel(px, py, col);
             }
         }
     }

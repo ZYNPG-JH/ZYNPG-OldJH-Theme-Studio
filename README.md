@@ -1,20 +1,20 @@
 # ZYNPG-OldJH-Theme-Studio
 
-Open-source **Theme Studio**, **Schema v2 Specification**, **Presets (`.ztheme`)**, and **Android Theme Pusher** for **ZEEHO AE5i MiniDash (`1024×600`)**.
+Open-source **Theme Studio**, **Schema v2/v3 (`custom_canvas`) Specification**, **Presets (`.ztheme`)**, and **Android Theme Pusher** for **ZEEHO AE5i MiniDash (`1024×600`)**.
 
-> 面向 ZEEHO AE5i 第三方极速开源仪表固件（MiniDash v4 · 单主题槽位架构）的主题可视化设计工坊、CLI 校验打包工具与手机端直推客户端。
+> 面向 ZEEHO AE5i 第三方极速开源仪表固件（MiniDash v4 · 单主题槽位架构）的主题可视化自由画布设计工坊、CLI 校验打包工具与手机端直推客户端。
 
 ---
 
 ## 效果预览
 
-| 澎湃座舱 · 无极光翼 (`hypermi`) | 车机主页菜单 (`hypermi` Chrome) |
+| 澎湃座舱 · 无极光翼 (`hypermi`) | 自由画布 · 极简视界 (`canvas_horizon` v3) |
 |---|---|
-| ![hypermi](previews/hypermi_preview.png) | ![home_menu](previews/hypermi_home_menu_preview.png) |
+| ![hypermi](previews/hypermi_preview.png) | ![canvas_horizon](previews/canvas_horizon_preview.png) |
 
-| 曲速机甲 (`warp_hud`) | 机械双环 (`apex_dial`) |
+| 车机主页菜单 (`hypermi` Chrome) | 曲速机甲 (`warp_hud`) |
 |---|---|
-| ![warp_hud](previews/warp_hud_preview.png) | ![apex_dial](previews/apex_dial_preview.png) |
+| ![home_menu](previews/hypermi_home_menu_preview.png) | ![warp_hud](previews/warp_hud_preview.png) |
 
 ![boot_anim](previews/boot_hypermi_wings_montage.png)
 
@@ -22,9 +22,10 @@ Open-source **Theme Studio**, **Schema v2 Specification**, **Presets (`.ztheme`)
 
 ## 核心特性
 
-- **单主题槽位模型（Schema v2）**：支持一套激活主题原子热替换（`theme.json` + 可选 `bg.png` / `boot_logo.png` / `preview.png`），统一管控主仪表、`ui_chrome` 二级页面玻璃样式、`boot_anim` 8 种开机动画、`transitions` 转场与 `day_palette` 日夜大灯联动调色板。
-- **桌面设计工坊 + CLI (`ztheme-studio`)**：Rust (`egui` / `eframe`) 实时可视化调色与布局预览，内置 `validate`、`render-all`、`pack-all`、`export-schema`、`push-theme`、`sim-telemetry`、`preview-boot`、`reset-theme` 全套命令行能力。
-- **7 套开箱即用预设主题**：`hypermi`、`neon_cyber`、`apex_dial`、`warp_hud`、`daylight_clean`、`minimal_pure`、`track_pro_custom`。
+- **单主题槽位模型（Schema v2 / v3）**：支持一套激活主题原子热替换（`theme.json` + 可选 `bg.png` / `boot_logo.png` / `preview.png` + `assets/*.png` 精灵图），统一管控主仪表、`ui_chrome` 二级页面玻璃样式、`boot_anim` 8 种开机动画、`transitions` 转场与 `day_palette` 日夜大灯联动调色板。
+- **自由画布引擎（Schema v3 `"layout": "custom_canvas"`）**：脱离固定模板坐标限制，支持最多 `48` 个声明式元件（`15` 种类型：`rect`/`line`/`circle`/`label`/`big_number`/`text`/`pill`/`bar`/`segmented_bar`/`arc`/`segmented_arc`/`needle`/`telltale`/`curve`/`image`）、`32` 项车辆信号、`visible_when` 条件显隐、`warn_color`/`red_color` 阈值分色与最多 `16` 张透明 PNG 精灵图（旋转/裁剪）。
+- **所见即所得桌面工坊 + CLI (`ztheme-studio`)**：Rust (`egui` / `eframe`) 「自由画布 v3」页签支持画布直接点选、拖拽移动（1/4/8/16px 网格吸附）、右下角手柄缩放、PNG 素材导入与一键下发/导出，内置 `validate`、`render-all`、`pack-all`、`export-schema`、`push-theme`、`sim-telemetry`、`preview-boot`、`reset-theme` 全套命令。
+- **8 套开箱即用预设主题**：`hypermi`、`canvas_horizon`（v3 自由画布模板）、`neon_cyber`、`apex_dial`、`warp_hud`、`daylight_clean`、`minimal_pure`、`track_pro_custom`。
 - **Android 手机端推包客户端 (`android_theme_pusher`)**：零 Gradle 轻量级 Java 工程，支持 Wi-Fi SoftAP 直连 `:10950` 推送 `.ztheme`。
 
 ---
@@ -35,8 +36,8 @@ Open-source **Theme Studio**, **Schema v2 Specification**, **Presets (`.ztheme`)
 
 前往本仓库 **[Releases](../../releases)** 下载预编译产物：
 - `ztheme-studio-windows-x64.exe`：Windows 桌面 Theme Studio & CLI
-- `MiniDashThemePusher.apk`：Android 手机推包 APP（内置 7 套预设主题）
-- `preset-themes-v1.0.0.zip`：7 套已校验的 `.ztheme` 主题包
+- `MiniDashThemePusher.apk`：Android 手机推包 APP（内置 8 套预设主题）
+- `preset-themes-v1.1.0.zip`：8 套已校验的 `.ztheme` 主题包（含 `canvas_horizon.ztheme`）
 
 连接车机 Wi-Fi（默认 `192.168.0.1`）后即可一键推送预览：
 
@@ -76,9 +77,10 @@ ZYNPG-OldJH-Theme-Studio/
 ├── docs/
 │   ├── DESIGN_CONSTRAINTS.md     # 1024x600 设计约束、触摸热区、防变砖与性能红线
 │   ├── DEVELOPMENT_GUIDE.md      # 工程构建与主题开发交接指南
-│   ├── THEME_INTERFACE_V2.md     # Schema v2 契约、:10950 / :8080 协议详表
-│   └── schema_v2_reference.json  # 参考 schema_v2 theme.json 模板
-├── presets/                      # 7 套预设 .ztheme 包
+│   ├── THEME_INTERFACE_V2.md     # Schema v2/v3 契约、custom_canvas 与 :10950 / :8080 协议
+│   ├── schema_v2_reference.json  # 参考 schema_v2 theme.json 模板
+│   └── schema_v3_canvas_reference.json # 参考 schema_v3 custom_canvas 模板
+├── presets/                      # 8 套预设 .ztheme 包（含 canvas_horizon.ztheme）
 ├── previews/                     # 预设布局、二级界面与开机动画蒙太奇预览 PNG
 └── LICENSE                       # MIT License
 ```

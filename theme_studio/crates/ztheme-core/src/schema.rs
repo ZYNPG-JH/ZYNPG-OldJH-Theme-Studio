@@ -19,7 +19,64 @@ pub enum SchemaError {
     InvalidBootStyle(String),
     #[error("转场样式 `{0}` 不受支持")]
     InvalidTransitionStyle(String),
+    #[error("自由画布组件校验失败: {0}")]
+    InvalidCanvasElement(String),
 }
+
+pub const MAX_CANVAS_ELEMENTS: usize = 48;
+
+pub const SUPPORTED_CANVAS_KINDS: [&str; 15] = [
+    "rect",
+    "line",
+    "circle",
+    "label",
+    "big_number",
+    "text",
+    "pill",
+    "bar",
+    "segmented_bar",
+    "arc",
+    "segmented_arc",
+    "needle",
+    "telltale",
+    "curve",
+    "image",
+];
+
+pub const SUPPORTED_CANVAS_BINDS: [&str; 32] = [
+    "speed_kmh",
+    "power_w",
+    "soc_pct",
+    "batt_voltage_v",
+    "batt_current_a",
+    "motor_rpm",
+    "motor_temp_c",
+    "batt_temp_c",
+    "odo_km",
+    "trip_km",
+    "range_km",
+    "front_bar",
+    "rear_bar",
+    "batt_12v_v",
+    "avg_speed_kmh",
+    "max_speed_kmh",
+    "clock",
+    "gear",
+    "driving_mode",
+    "lamp_turn_left",
+    "lamp_turn_right",
+    "lamp_low_beam",
+    "lamp_high_beam",
+    "lamp_ready",
+    "lamp_side_stand",
+    "lamp_charging",
+    "lamp_abs_fault",
+    "lamp_fault",
+    "lamp_low_batt",
+    "lamp_cruise",
+    "lamp_ble_key",
+    "auto_hold",
+];
 
 pub const SUPPORTED_CHROME_STYLES: [&str; 4] = [
     "hypermi_glass",
@@ -277,6 +334,78 @@ impl Default for CustomWidgetSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct CanvasElementSpec {
+    pub id: String,
+    pub kind: String,
+    pub bind: String,
+    pub visible_when: String,
+    pub asset: String,
+    pub label: String,
+    pub unit: String,
+    pub align: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    pub thickness: f32,
+    pub start_angle: f32,
+    pub sweep_angle: f32,
+    pub segments: i32,
+    pub font_size: i32,
+    pub vertical: bool,
+    pub glow: bool,
+    pub z_index: i32,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub warn_val: f32,
+    pub red_val: f32,
+    pub color: String,
+    pub bg_color: String,
+    pub border_color: String,
+    pub warn_color: String,
+    pub red_color: String,
+}
+
+impl Default for CanvasElementSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: "text".into(),
+            bind: String::new(),
+            visible_when: String::new(),
+            asset: String::new(),
+            label: String::new(),
+            unit: String::new(),
+            align: "left".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 180.0,
+            h: 40.0,
+            radius: 0.0,
+            thickness: 8.0,
+            start_angle: 135.0,
+            sweep_angle: 270.0,
+            segments: 16,
+            font_size: 17,
+            vertical: false,
+            glow: false,
+            z_index: 0,
+            min_val: 0.0,
+            max_val: 100.0,
+            warn_val: 0.0,
+            red_val: 0.0,
+            color: "#FF3898FF".into(),
+            bg_color: "#00000000".into(),
+            border_color: "#00000000".into(),
+            warn_color: "#00000000".into(),
+            red_color: "#00000000".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThemeSpec {
     pub schema_version: u32,
     pub id: String,
@@ -326,6 +455,7 @@ pub struct ThemeSpec {
     pub day_palette: DayPaletteSpec,
 
     pub custom_widgets: Vec<CustomWidgetSpec>,
+    pub canvas_elements: Vec<CanvasElementSpec>,
 }
 
 impl Default for ThemeSpec {
@@ -334,13 +464,14 @@ impl Default for ThemeSpec {
     }
 }
 
-pub const SUPPORTED_LAYOUTS: [&str; 6] = [
+pub const SUPPORTED_LAYOUTS: [&str; 7] = [
     "neon_cyber",
     "apex_dial",
     "warp_hud",
     "daylight_clean",
     "minimal_pure",
     "hypermi",
+    "custom_canvas",
 ];
 
 pub const SUPPORTED_BINDS: [&str; 19] = [
@@ -472,6 +603,95 @@ impl ThemeSpec {
                 });
             }
         }
+        if self.canvas_elements.len() > MAX_CANVAS_ELEMENTS {
+            return Err(SchemaError::InvalidCanvasElement(format!(
+                "canvas_elements 最多支持 {} 个组件，当前 {}",
+                MAX_CANVAS_ELEMENTS,
+                self.canvas_elements.len()
+            )));
+        }
+        for (i, el) in self.canvas_elements.iter().enumerate() {
+            if !SUPPORTED_CANVAS_KINDS.contains(&el.kind.as_str()) {
+                return Err(SchemaError::InvalidCanvasElement(format!(
+                    "#{i} 不支持的 kind `{}`",
+                    el.kind
+                )));
+            }
+            if !el.bind.is_empty() && !SUPPORTED_CANVAS_BINDS.contains(&el.bind.as_str()) {
+                return Err(SchemaError::InvalidCanvasElement(format!(
+                    "#{i} 不支持的 bind `{}`",
+                    el.bind
+                )));
+            }
+            if !el.asset.is_empty() {
+                let rest = el.asset.strip_prefix("assets/").unwrap_or("");
+                let ok_name = el.asset.starts_with("assets/")
+                    && rest.ends_with(".png")
+                    && rest.len() > 4
+                    && rest.len() <= 64
+                    && !rest.contains("..")
+                    && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+                if !ok_name {
+                    return Err(SchemaError::InvalidCanvasElement(format!(
+                        "#{i} asset `{}` 必须为 assets/<safe>.png",
+                        el.asset
+                    )));
+                }
+            }
+            if el.kind == "image" && el.asset.is_empty() {
+                return Err(SchemaError::InvalidCanvasElement(format!(
+                    "#{i} image 组件必须设置 asset"
+                )));
+            }
+            for (cname, cval) in [
+                ("color", &el.color),
+                ("bg_color", &el.bg_color),
+                ("border_color", &el.border_color),
+                ("warn_color", &el.warn_color),
+                ("red_color", &el.red_color),
+            ] {
+                if parse_hex_rgba(cval).is_none() {
+                    return Err(SchemaError::InvalidCanvasElement(format!(
+                        "#{i} 颜色 `{cname}` = `{cval}` 格式错误"
+                    )));
+                }
+            }
+            if el.w < 1.0
+                || el.h < 1.0
+                || el.x < 0.0
+                || el.y < 0.0
+                || (el.x + el.w) > 1024.0
+                || (el.y + el.h) > 600.0
+                || !el.x.is_finite()
+                || !el.y.is_finite()
+                || !el.w.is_finite()
+                || !el.h.is_finite()
+            {
+                return Err(SchemaError::InvalidCanvasElement(format!(
+                    "#{i} 超出 1024x600 画布范围 (x={}, y={}, w={}, h={})",
+                    el.x, el.y, el.w, el.h
+                )));
+            }
+            if el.max_val <= el.min_val {
+                return Err(SchemaError::InvalidCanvasElement(format!(
+                    "#{i} max_val ({}) 必须大于 min_val ({})",
+                    el.max_val, el.min_val
+                )));
+            }
+            if el.segments < 1 || el.segments > 64 {
+                return Err(SchemaError::InvalidCanvasElement(format!(
+                    "#{i} segments ({}) 必须在 1..=64",
+                    el.segments
+                )));
+            }
+        }
+        if self.layout == "custom_canvas"
+            && !self.canvas_elements.iter().any(|e| e.bind == "speed_kmh")
+        {
+            return Err(SchemaError::InvalidCanvasElement(
+                "custom_canvas 布局至少需要一个绑定 speed_kmh 的元素".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -526,6 +746,7 @@ impl ThemeSpec {
             transitions: TransitionSpec::default(),
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
+            canvas_elements: Vec::new(),
         }
     }
 
@@ -580,6 +801,7 @@ impl ThemeSpec {
             transitions: TransitionSpec::default(),
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
+            canvas_elements: Vec::new(),
         }
     }
 
@@ -634,6 +856,7 @@ impl ThemeSpec {
             transitions: TransitionSpec::default(),
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
+            canvas_elements: Vec::new(),
         }
     }
 
@@ -692,6 +915,7 @@ impl ThemeSpec {
                 ..DayPaletteSpec::default()
             },
             custom_widgets: Vec::new(),
+            canvas_elements: Vec::new(),
         }
     }
 
@@ -746,6 +970,7 @@ impl ThemeSpec {
             transitions: TransitionSpec::default(),
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
+            canvas_elements: Vec::new(),
         }
     }
 
@@ -830,6 +1055,7 @@ impl ThemeSpec {
                     font_size: 17,
                 },
             ],
+            canvas_elements: Vec::new(),
         }
     }
 
@@ -877,12 +1103,178 @@ impl ThemeSpec {
             transitions: TransitionSpec::default(),
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
+            canvas_elements: Vec::new(),
+        }
+    }
+
+    pub fn custom_canvas_horizon() -> Self {
+        Self {
+            schema_version: 3,
+            id: "canvas_horizon".into(),
+            name: "自由画布 · 极简视界".into(),
+            layout: "custom_canvas".into(),
+            author: "ZYNPG-JH".into(),
+            subtitle: "Schema v3 自由画布布局 · 所见即所得".into(),
+            bg_top: "#060912".into(),
+            bg_bottom: "#0A101E".into(),
+            surface_fill: "#990D1422".into(),
+            text_primary: "#F4F8FF".into(),
+            text_muted: "#9AB0CA".into(),
+            accent_cyan: "#38BDF8".into(),
+            accent_green: "#34EE8E".into(),
+            accent_orange: "#FFB84D".into(),
+            accent_red: "#FF3B30".into(),
+            accent_regen: "#34EE8E".into(),
+            speed_color: "#FFFFFF".into(),
+            speed_glow: "#38BDF8".into(),
+            wallpaper_alpha: 0.72,
+            wallpaper_dim: 0.48,
+            ramp_max_speed: 120,
+            ramp_warn_speed: 70,
+            ramp_red_speed: 90,
+            power_max_w: 6800,
+            power_min_w: -2000,
+            is_light: false,
+            show_tpms: true,
+            show_power_arc: true,
+            show_speed_ramp: true,
+            show_battery_bars: true,
+            show_clock: true,
+            show_voltage: true,
+            show_odo: true,
+            show_boot_sweep: false,
+            show_fps_hud: false,
+            enable_animations: true,
+            anim_intensity: 1.0,
+            ui_chrome: UiChromeSpec::cyber_dark("#FF38BDF8"),
+            boot_anim: BootAnimSpec {
+                enabled: true,
+                style: "warp_starfield".into(),
+                duration_ms: 850,
+                show_boot_sweep: false,
+                bg_color: "#FF060912".into(),
+                primary_color: "#FF38BDF8".into(),
+                secondary_color: "#FF34EE8E".into(),
+                logo_text: "HORIZON v3".into(),
+                subtitle_text: "CUSTOM CANVAS · DECLARATIVE ENGINE".into(),
+            },
+            transitions: TransitionSpec::default(),
+            day_palette: DayPaletteSpec {
+                enabled: false,
+                ..DayPaletteSpec::default()
+            },
+            custom_widgets: Vec::new(),
+            canvas_elements: vec![
+                CanvasElementSpec {
+                    id: "top_bar".into(), kind: "rect".into(), x: 24.0, y: 12.0, w: 976.0, h: 46.0,
+                    radius: 16.0, bg_color: "#990D1422".into(), border_color: "#28FFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "title_lbl".into(), kind: "label".into(), label: "HORIZON CANVAS v3".into(),
+                    x: 44.0, y: 18.0, w: 220.0, h: 34.0, font_size: 17, color: "#38BDF8".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "clock_txt".into(), kind: "text".into(), bind: "clock".into(), align: "center".into(),
+                    x: 442.0, y: 18.0, w: 140.0, h: 34.0, font_size: 22, color: "#F4F8FF".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "turn_l".into(), kind: "telltale".into(), bind: "lamp_turn_left".into(), label: "左转".into(),
+                    x: 280.0, y: 19.0, w: 84.0, h: 32.0, color: "#34EE8E".into(), bg_color: "#22101A28".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "ready_tt".into(), kind: "telltale".into(), bind: "lamp_ready".into(), label: "READY".into(),
+                    x: 872.0, y: 19.0, w: 112.0, h: 32.0, color: "#34EE8E".into(), bg_color: "#22101A28".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "rpm_ring_bg".into(), kind: "circle".into(),
+                    x: 46.0, y: 116.0, w: 272.0, h: 272.0, radius: 136.0, thickness: 10.0,
+                    bg_color: "#330D1626".into(), border_color: "#38FFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "rpm_arc".into(), kind: "segmented_arc".into(), bind: "motor_rpm".into(),
+                    start_angle: 135.0, sweep_angle: 270.0, segments: 24, thickness: 18.0,
+                    min_val: 0.0, max_val: 1600.0, warn_val: 1100.0, red_val: 1350.0,
+                    x: 56.0, y: 126.0, w: 252.0, h: 252.0,
+                    color: "#38BDF8".into(), bg_color: "#3818263A".into(), warn_color: "#FFB84D".into(), red_color: "#FF3B30".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "rpm_needle".into(), kind: "needle".into(), bind: "motor_rpm".into(),
+                    start_angle: 135.0, sweep_angle: 270.0, thickness: 8.0,
+                    min_val: 0.0, max_val: 1600.0, x: 76.0, y: 146.0, w: 212.0, h: 212.0,
+                    color: "#FF5E7E".into(), z_index: 3,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "spd_big".into(), kind: "big_number".into(), bind: "speed_kmh".into(), unit: "km/h".into(),
+                    align: "center".into(), glow: true, font_size: 148,
+                    min_val: 0.0, max_val: 120.0, warn_val: 70.0, red_val: 90.0,
+                    x: 336.0, y: 128.0, w: 304.0, h: 220.0,
+                    color: "#FFFFFF".into(), warn_color: "#FFB84D".into(), red_color: "#FF3B30".into(), border_color: "#38BDF8".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "pwr_curve".into(), kind: "curve".into(), bind: "power_w".into(), label: "功率曲线".into(), unit: "W".into(),
+                    min_val: -2000.0, max_val: 6800.0, thickness: 10.0, radius: 18.0,
+                    x: 660.0, y: 116.0, w: 324.0, h: 156.0,
+                    color: "#34EE8E".into(), bg_color: "#AA0D1422".into(), border_color: "#2AFFFFFF".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "soc_bar".into(), kind: "segmented_bar".into(), bind: "soc_pct".into(),
+                    segments: 10, vertical: false, min_val: 0.0, max_val: 100.0,
+                    x: 660.0, y: 292.0, w: 324.0, h: 28.0,
+                    color: "#34EE8E".into(), bg_color: "#4418263A".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "pwr_bar".into(), kind: "bar".into(), bind: "power_w".into(), label: "实时功率".into(), unit: "W".into(),
+                    min_val: 0.0, max_val: 6800.0, radius: 10.0,
+                    x: 660.0, y: 336.0, w: 324.0, h: 46.0,
+                    color: "#38BDF8".into(), bg_color: "#4418263A".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "dock_bg".into(), kind: "rect".into(),
+                    x: 24.0, y: 514.0, w: 976.0, h: 68.0, radius: 20.0,
+                    bg_color: "#960D1422".into(), border_color: "#2CFFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "odo_pill".into(), kind: "pill".into(), bind: "odo_km".into(), label: "总里程".into(), unit: "km".into(),
+                    x: 42.0, y: 528.0, w: 220.0, h: 40.0, color: "#38BDF8".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "rng_pill".into(), kind: "pill".into(), bind: "range_km".into(), label: "续航".into(), unit: "km".into(),
+                    x: 276.0, y: 528.0, w: 190.0, h: 40.0, color: "#34EE8E".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "tp_f".into(), kind: "pill".into(), bind: "front_bar".into(), label: "前胎压".into(), unit: "bar".into(),
+                    x: 480.0, y: 528.0, w: 180.0, h: 40.0, color: "#FFB84D".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "mode_pill".into(), kind: "pill".into(), bind: "driving_mode".into(), label: "模式".into(),
+                    visible_when: "gear!=0".into(),
+                    x: 816.0, y: 528.0, w: 166.0, h: 40.0, color: "#FF5E7E".into(), z_index: 2,
+                    ..Default::default()
+                },
+            ],
         }
     }
 
     pub fn preset_library() -> Vec<Self> {
         vec![
             Self::builtin_hypermi(),
+            Self::custom_canvas_horizon(),
             Self::builtin_neon_cyber(),
             Self::builtin_apex_dial(),
             Self::builtin_warp_hud(),

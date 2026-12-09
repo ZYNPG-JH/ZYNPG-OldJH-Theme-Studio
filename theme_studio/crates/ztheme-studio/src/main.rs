@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use std::fs;
 use std::path::PathBuf;
 use ztheme_core::anim::ReactiveAnimState;
-use ztheme_core::package::{build_ztheme_bytes, unpack_ztheme_bytes};
+use ztheme_core::package::{build_ztheme_v3_bytes, unpack_ztheme_bytes};
 use ztheme_core::protocol::{
     list_themes, preview_boot_anim, push_sim_telemetry, push_theme, reset_theme, select_theme,
 };
@@ -115,16 +115,38 @@ fn run_validate(file: Option<PathBuf>) -> Result<(), String> {
         let bytes = fs::read(&p).map_err(|e| format!("读取失败 {}: {e}", p.display()))?;
         if p.extension().and_then(|s| s.to_str()) == Some("ztheme") {
             let pkg = unpack_ztheme_bytes(&bytes).map_err(|e| e.to_string())?;
-            println!("[OK] .ztheme valid: id={} name={} layout={}", pkg.theme.id, pkg.theme.name, pkg.theme.layout);
+            println!(
+                "[OK] .ztheme valid: v{} id={} name={} layout={} canvas={} assets={}",
+                pkg.theme.schema_version,
+                pkg.theme.id,
+                pkg.theme.name,
+                pkg.theme.layout,
+                pkg.theme.canvas_elements.len(),
+                pkg.assets.len()
+            );
         } else {
             let t: ThemeSpec = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             t.validate().map_err(|e| e.to_string())?;
-            println!("[OK] theme.json valid: id={} name={} layout={}", t.id, t.name, t.layout);
+            println!(
+                "[OK] theme.json valid: v{} id={} name={} layout={} canvas={}",
+                t.schema_version,
+                t.id,
+                t.name,
+                t.layout,
+                t.canvas_elements.len()
+            );
         }
     } else {
         for t in ThemeSpec::preset_library() {
             t.validate().map_err(|e| e.to_string())?;
-            println!("[OK] preset validated: {:<18} layout={:<14} widgets={}", t.id, t.layout, t.custom_widgets.len());
+            println!(
+                "[OK] preset validated: {:<18} v{} layout={:<14} widgets={} canvas={}",
+                t.id,
+                t.schema_version,
+                t.layout,
+                t.custom_widgets.len(),
+                t.canvas_elements.len()
+            );
         }
     }
     Ok(())
@@ -138,7 +160,22 @@ fn run_render_all(out: PathBuf) -> Result<(), String> {
 
     for (idx, t) in presets.iter().enumerate() {
         let st = match t.id.as_str() {
-            "track_pro_custom" | "apex_dial" => Ae5iTelemetry::from_preset(ScenarioPreset::SportSprint),
+            "track_pro_custom" | "apex_dial" | "canvas_horizon" => {
+                let mut sp = Ae5iTelemetry::from_preset(ScenarioPreset::SportSprint);
+                if t.id == "canvas_horizon" {
+                    sp.speed_kmh = 74.0;
+                    sp.power_w = 3250;
+                    sp.peak_power_w = 4168;
+                    sp.motor_rpm = 908;
+                    sp.soc_pct = 78;
+                    sp.range_km = 46.0;
+                    sp.odo_km = 1286.0;
+                    sp.front_bar = 2.4;
+                    sp.driving_mode = 1;
+                    sp.lamp_turn_left = false;
+                }
+                sp
+            }
             "warp_hud" => Ae5iTelemetry::from_preset(ScenarioPreset::RegenBrake),
             "hypermi" => {
                 let mut hm = Ae5iTelemetry::from_preset(ScenarioPreset::SportSprint);
@@ -290,7 +327,8 @@ fn run_pack_all(out: PathBuf) -> Result<(), String> {
         let mut anim = ReactiveAnimState::default();
         anim.snap_to(&t.id, &st);
         let pv = render_dashboard(&t, &st, &anim, None, &mut fonts).to_png_bytes()?;
-        let pkg = build_ztheme_bytes(&t, None, Some(&pv)).map_err(|e| e.to_string())?;
+        let assets = std::collections::BTreeMap::new();
+        let pkg = build_ztheme_v3_bytes(&t, None, Some(&pv), None, &assets).map_err(|e| e.to_string())?;
         let p = out.join(format!("{}.ztheme", t.id));
         fs::write(&p, &pkg.zip_bytes).map_err(|e| e.to_string())?;
         println!(

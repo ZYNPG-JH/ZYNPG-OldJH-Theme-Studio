@@ -1,7 +1,8 @@
 use crate::canvas::{Canvas, FontBank, TextAlign};
+use std::collections::BTreeMap;
 use std::f32::consts::PI;
 use ztheme_core::anim::ReactiveAnimState;
-use ztheme_core::schema::{parse_hex_rgba, CustomWidgetSpec, ThemeSpec};
+use ztheme_core::schema::{parse_hex_rgba, CanvasElementSpec, CustomWidgetSpec, ThemeSpec};
 use ztheme_core::telemetry::Ae5iTelemetry;
 
 pub const DASH_W: usize = 1024;
@@ -1495,11 +1496,523 @@ fn render_hypermi(
     }
 }
 
+fn resolve_canvas_bind(
+    bind: &str,
+    st: &Ae5iTelemetry,
+    anim: &ReactiveAnimState,
+) -> (f32, String, bool) {
+    match bind {
+        "" => (0.0, String::new(), false),
+        "speed_kmh" => (anim.disp_speed, format!("{}", anim.disp_speed.round() as i32), false),
+        "power_w" => (anim.disp_power, format!("{}", anim.disp_power.round() as i32), false),
+        "soc_pct" => {
+            let txt = if st.soc_valid {
+                format!("{}", anim.disp_soc.round().clamp(0.0, 100.0) as i32)
+            } else {
+                "--".into()
+            };
+            (if st.soc_valid { anim.disp_soc } else { 0.0 }, txt, false)
+        }
+        "motor_rpm" => (anim.disp_rpm, format!("{}", anim.disp_rpm.max(0.0).round() as i32), false),
+        "lamp_turn_left" => (if st.lamp_turn_left { 1.0 } else { 0.0 }, if st.lamp_turn_left { "左转".into() } else { String::new() }, true),
+        "lamp_turn_right" => (if st.lamp_turn_right { 1.0 } else { 0.0 }, if st.lamp_turn_right { "右转".into() } else { String::new() }, true),
+        "lamp_low_beam" => (if st.lamp_low_beam { 1.0 } else { 0.0 }, if st.lamp_low_beam { "近光".into() } else { String::new() }, true),
+        "lamp_high_beam" => (if st.lamp_high_beam { 1.0 } else { 0.0 }, if st.lamp_high_beam { "远光".into() } else { String::new() }, true),
+        "lamp_ready" => (if st.lamp_ready { 1.0 } else { 0.0 }, if st.lamp_ready { "READY".into() } else { String::new() }, true),
+        "lamp_side_stand" => (if st.lamp_side_stand { 1.0 } else { 0.0 }, if st.lamp_side_stand { "边撑".into() } else { String::new() }, true),
+        "lamp_charging" => (if st.lamp_charging { 1.0 } else { 0.0 }, if st.lamp_charging { "充电".into() } else { String::new() }, true),
+        "lamp_abs_fault" => (0.0, String::new(), true),
+        "lamp_fault" => (if st.lamp_fault { 1.0 } else { 0.0 }, if st.lamp_fault { "故障".into() } else { String::new() }, true),
+        "lamp_low_batt" => {
+            let low = st.soc_valid && st.soc_pct <= 20;
+            (if low { 1.0 } else { 0.0 }, if low { "低电".into() } else { String::new() }, true)
+        }
+        "lamp_cruise" => (if st.lamp_cruise { 1.0 } else { 0.0 }, if st.lamp_cruise { "巡航".into() } else { String::new() }, true),
+        "lamp_ble_key" => (if st.lamp_ble_key { 1.0 } else { 0.0 }, if st.lamp_ble_key { "蓝牙".into() } else { String::new() }, true),
+        "auto_hold" => (if st.auto_hold { 1.0 } else { 0.0 }, if st.auto_hold { "HOLD".into() } else { String::new() }, true),
+        _ => {
+            let (v, s) = resolve_bind(bind, st, anim);
+            (v, s, false)
+        }
+    }
+}
+
+fn eval_visible_when(expr: &str, st: &Ae5iTelemetry, anim: &ReactiveAnimState) -> bool {
+    let mut s = expr.trim();
+    if s.is_empty() {
+        return true;
+    }
+    let mut negate = false;
+    if let Some(rest) = s.strip_prefix('!') {
+        negate = true;
+        s = rest.trim();
+    }
+    for op in ["==", "!=", ">=", "<=", ">", "<"] {
+        if let Some((lhs, rhs)) = s.split_once(op) {
+            let (lv, _, _) = resolve_canvas_bind(lhs.trim(), st, anim);
+            let rv: f32 = rhs.trim().parse().unwrap_or(0.0);
+            let res = match op {
+                "==" => (lv - rv).abs() < 0.05,
+                "!=" => (lv - rv).abs() >= 0.05,
+                ">=" => lv >= rv,
+                "<=" => lv <= rv,
+                ">" => lv > rv,
+                _ => lv < rv,
+            };
+            return if negate { !res } else { res };
+        }
+    }
+    let (v, _, _) = resolve_canvas_bind(s, st, anim);
+    let truth = v > 0.5;
+    if negate { !truth } else { truth }
+}
+
+fn pick_canvas_color(e: &CanvasElementSpec, val: f32, pal: &Palette) -> [u8; 4] {
+    let red_col = col(&e.red_color, [0, 0, 0, 0]);
+    if red_col[3] > 0 && val >= e.red_val {
+        return red_col;
+    }
+    let warn_col = col(&e.warn_color, [0, 0, 0, 0]);
+    if warn_col[3] > 0 && val >= e.warn_val {
+        return warn_col;
+    }
+    col(&e.color, pal.cyan)
+}
+
+fn canvas_align(s: &str) -> TextAlign {
+    match s {
+        "center" => TextAlign::Center,
+        "right" => TextAlign::Right,
+        _ => TextAlign::Left,
+    }
+}
+
+fn draw_canvas_element(
+    c: &mut Canvas,
+    fonts: &mut FontBank,
+    spec: &ThemeSpec,
+    e: &CanvasElementSpec,
+    st: &Ae5iTelemetry,
+    anim: &ReactiveAnimState,
+    assets: &BTreeMap<String, Vec<u8>>,
+    pal: &Palette,
+) {
+    if !eval_visible_when(&e.visible_when, st, anim) {
+        return;
+    }
+    let (val, val_txt, is_bool) = resolve_canvas_bind(&e.bind, st, anim);
+    let has_bind = !e.bind.is_empty();
+    let span = (e.max_val - e.min_val).max(0.001);
+    let norm = if has_bind {
+        ((val - e.min_val) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let draw_col = pick_canvas_color(e, val, pal);
+    let bg_col = col(&e.bg_color, [0, 0, 0, 0]);
+    let border_col = col(&e.border_color, [0, 0, 0, 0]);
+    let r = e.radius.min(e.w.min(e.h) * 0.5).max(0.0);
+
+    match e.kind.as_str() {
+        "rect" => {
+            if bg_col[3] > 0 {
+                c.fill_round_rect(e.x, e.y, e.w, e.h, r, bg_col);
+            } else if draw_col[3] > 0 && border_col[3] == 0 {
+                c.fill_round_rect(e.x, e.y, e.w, e.h, r, draw_col);
+            }
+            if border_col[3] > 0 {
+                c.stroke_round_rect(
+                    e.x,
+                    e.y,
+                    e.w,
+                    e.h,
+                    r,
+                    (e.thickness * 0.25 + 1.0).clamp(1.0, 6.0),
+                    border_col,
+                );
+            }
+        }
+        "line" => {
+            let th = e.thickness.max(1.0);
+            if e.w >= e.h && !e.vertical {
+                let cy = e.y + e.h * 0.5;
+                c.draw_line_aa(e.x, cy, e.x + e.w, cy, th, draw_col);
+            } else {
+                let cx = e.x + e.w * 0.5;
+                c.draw_line_aa(cx, e.y, cx, e.y + e.h, th, draw_col);
+            }
+        }
+        "circle" => {
+            let cx = e.x + e.w * 0.5;
+            let cy = e.y + e.h * 0.5;
+            let cr = if e.radius > 1.0 {
+                e.radius.min(e.w.min(e.h) * 0.5)
+            } else {
+                e.w.min(e.h) * 0.5
+            };
+            if bg_col[3] > 0 {
+                c.fill_circle(cx, cy, cr, bg_col);
+            }
+            let st_w = (e.thickness * 0.35).max(1.0);
+            if border_col[3] > 0 {
+                c.stroke_circle(cx, cy, cr, st_w, border_col);
+            } else if bg_col[3] == 0 && draw_col[3] > 0 {
+                c.stroke_circle(cx, cy, cr, st_w, draw_col);
+            }
+        }
+        "label" => {
+            let txt = if !e.label.is_empty() {
+                e.label.as_str()
+            } else {
+                e.unit.as_str()
+            };
+            if txt.is_empty() {
+                return;
+            }
+            let px = (e.font_size as f32).clamp(12.0, 72.0);
+            let align = canvas_align(&e.align);
+            let tx = match align {
+                TextAlign::Center => e.x + e.w * 0.5,
+                TextAlign::Right => e.x + e.w,
+                TextAlign::Left => e.x,
+            };
+            let ty = e.y + (e.h - px) * 0.5;
+            c.draw_text(fonts, tx, ty, px, draw_col, align, false, txt);
+        }
+        "big_number" => {
+            if bg_col[3] > 0 {
+                c.fill_round_rect(e.x, e.y, e.w, e.h, r, bg_col);
+            }
+            let px = (e.font_size as f32).clamp(32.0, 170.0);
+            let align = canvas_align(&e.align);
+            let tx = match align {
+                TextAlign::Center => e.x + e.w * 0.5,
+                TextAlign::Right => e.x + e.w - 4.0,
+                TextAlign::Left => e.x,
+            };
+            let has_sub = !e.unit.is_empty() || !e.label.is_empty();
+            let cy_frac = if has_sub { 0.44 } else { 0.50 };
+            let ty = e.y + e.h * cy_frac - px * 0.46;
+            if e.glow {
+                let gcol = if border_col[3] > 0 { border_col } else { pal.glow };
+                c.draw_text_glow(fonts, tx, ty, px, 1.04, draw_col, gcol, align, &val_txt);
+            } else {
+                c.draw_text_wide(fonts, tx, ty, px, 1.04, draw_col, align, true, &val_txt);
+            }
+            if has_sub {
+                let sub = if !e.label.is_empty() && !e.unit.is_empty() {
+                    format!("{} · {}", e.label, e.unit)
+                } else if !e.unit.is_empty() {
+                    e.unit.clone()
+                } else {
+                    e.label.clone()
+                };
+                let sub_y = (ty + px * 0.88 + 6.0).min(e.y + e.h - 20.0);
+                c.draw_text(fonts, e.x + e.w * 0.5, sub_y, 17.0, pal.text_muted, TextAlign::Center, false, &sub);
+            }
+        }
+        "text" => {
+            if bg_col[3] > 0 {
+                c.fill_round_rect(e.x, e.y, e.w, e.h, r, bg_col);
+            }
+            let txt = if e.label.is_empty() {
+                format!("{}{}", val_txt, e.unit)
+            } else {
+                format!("{} {}{}", e.label, val_txt, e.unit)
+            };
+            let px = (e.font_size as f32).clamp(12.0, 64.0);
+            let align = canvas_align(&e.align);
+            let tx = match align {
+                TextAlign::Center => e.x + e.w * 0.5,
+                TextAlign::Right => e.x + e.w - 4.0,
+                TextAlign::Left => e.x + 4.0,
+            };
+            let ty = e.y + (e.h - px) * 0.5;
+            c.draw_text(fonts, tx, ty, px, draw_col, align, true, &txt);
+        }
+        "pill" => {
+            let bg = if bg_col[3] > 0 { bg_col } else { [14, 22, 34, 184] };
+            let pr = if e.radius > 0.5 { r } else { e.h * 0.45 };
+            c.fill_round_rect(e.x, e.y, e.w, e.h, pr, bg);
+            if border_col[3] > 0 {
+                c.stroke_round_rect(e.x, e.y, e.w, e.h, pr, 1.0, border_col);
+            }
+            c.fill_round_rect(e.x + 4.0, e.y + 5.0, 4.0, (e.h - 10.0).max(4.0), 2.0, draw_col);
+            let txt = if e.label.is_empty() {
+                format!("{}{}", val_txt, e.unit)
+            } else {
+                format!("{} {}{}", e.label, val_txt, e.unit)
+            };
+            let px = (e.font_size as f32).clamp(12.0, 32.0);
+            c.draw_text(
+                fonts,
+                e.x + 15.0,
+                e.y + (e.h - px) * 0.46,
+                px,
+                pal.text_primary,
+                TextAlign::Left,
+                true,
+                &txt,
+            );
+        }
+        "bar" => {
+            let track = if bg_col[3] > 0 { bg_col } else { [24, 34, 50, 85] };
+            let (bx, mut by, bw, mut bh) = (e.x, e.y, e.w, e.h);
+            if !e.label.is_empty() && e.h >= 34.0 && !e.vertical {
+                let hdr = format!("{} {}{}", e.label, val_txt, e.unit);
+                c.draw_text(fonts, e.x + 2.0, e.y, 16.0, pal.text_primary, TextAlign::Left, true, &hdr);
+                by += 21.0;
+                bh = (e.h - 21.0).max(6.0);
+            }
+            let rr = r.max(2.0).min(bw * 0.5).min(bh * 0.5);
+            c.fill_round_rect(bx, by, bw, bh, rr, track);
+            if norm > 0.01 {
+                if e.vertical {
+                    let fh = (bh * norm).max(rr * 2.0);
+                    c.fill_round_rect(bx, by + bh - fh, bw, fh, rr, draw_col);
+                } else {
+                    let fw = (bw * norm).max(rr * 2.0);
+                    c.fill_round_rect(bx, by, fw, bh, rr, draw_col);
+                }
+            }
+        }
+        "segmented_bar" => {
+            let segs = e.segments.clamp(2, 64);
+            let gap = 3.0;
+            let track = if bg_col[3] > 0 { bg_col } else { [24, 36, 54, 68] };
+            let mut lit_n = (norm * segs as f32 + 0.001).floor() as i32;
+            if norm > 0.01 && lit_n == 0 {
+                lit_n = 1;
+            }
+            if e.vertical {
+                let seg_h = ((e.h - gap * (segs - 1) as f32) / segs as f32).max(2.0);
+                for i in 0..segs {
+                    let sy = e.y + e.h - (i + 1) as f32 * seg_h - i as f32 * gap;
+                    let sfrac = (i as f32 + 0.5) / segs as f32;
+                    let sval = e.min_val + span * sfrac;
+                    let sc = if i < lit_n { pick_canvas_color(e, sval, pal) } else { track };
+                    c.fill_round_rect(e.x, sy, e.w, seg_h, (seg_h * 0.35).min(3.0), sc);
+                }
+            } else {
+                let seg_w = ((e.w - gap * (segs - 1) as f32) / segs as f32).max(2.0);
+                for i in 0..segs {
+                    let sx = e.x + i as f32 * (seg_w + gap);
+                    let sfrac = (i as f32 + 0.5) / segs as f32;
+                    let sval = e.min_val + span * sfrac;
+                    let sc = if i < lit_n { pick_canvas_color(e, sval, pal) } else { track };
+                    c.fill_round_rect(sx, e.y, seg_w, e.h, (seg_w * 0.35).min(3.0), sc);
+                }
+            }
+        }
+        "arc" | "segmented_arc" => {
+            let cx = e.x + e.w * 0.5;
+            let cy = e.y + e.h * 0.5;
+            let r_out = if e.radius > 1.0 {
+                e.radius.min(e.w.min(e.h) * 0.5)
+            } else {
+                e.w.min(e.h) * 0.5
+            };
+            let r_in = (r_out - e.thickness.max(3.0)).max(4.0);
+            let track = if bg_col[3] > 0 { bg_col } else { [24, 36, 54, 68] };
+            let sw = if e.sweep_angle.abs() < 1.0 {
+                270.0
+            } else {
+                e.sweep_angle.clamp(-360.0, 360.0)
+            };
+            if e.kind == "arc" {
+                let a0 = e.start_angle;
+                let a1 = e.start_angle + sw;
+                c.fill_arc_ring(cx, cy, r_in, r_out, a0, a1, track);
+                if norm > 0.005 {
+                    let af = a0 + sw * norm;
+                    c.fill_arc_ring(cx, cy, r_in, r_out, a0, af, draw_col);
+                }
+            } else {
+                let segs = e.segments.clamp(2, 64);
+                let step = sw / segs as f32;
+                let gap = if sw >= 0.0 { 1.0 } else { -1.0 } * (step.abs() * 0.28).min(3.6);
+                let mut lit_n = (norm * segs as f32 + 0.001).floor() as i32;
+                if norm > 0.01 && lit_n == 0 {
+                    lit_n = 1;
+                }
+                for i in 0..segs {
+                    let sa = e.start_angle + step * i as f32;
+                    let sb = e.start_angle + step * (i + 1) as f32 - gap;
+                    let sfrac = (i as f32 + 0.5) / segs as f32;
+                    let sval = e.min_val + span * sfrac;
+                    let sc = if i < lit_n { pick_canvas_color(e, sval, pal) } else { track };
+                    c.fill_arc_ring(cx, cy, r_in, r_out, sa, sb, sc);
+                }
+            }
+            if e.h >= 84.0 && has_bind {
+                let npx = if e.font_size >= 24 { 22.0 } else { 17.0 };
+                c.draw_text(fonts, cx, cy - npx * 0.5, npx, pal.text_primary, TextAlign::Center, true, &val_txt);
+                if !e.label.is_empty() {
+                    c.draw_text(fonts, cx, cy + 14.0, 14.0, pal.text_muted, TextAlign::Center, false, &e.label);
+                }
+            }
+        }
+        "needle" => {
+            let cx = e.x + e.w * 0.5;
+            let cy = e.y + e.h * 0.5;
+            let r_out = if e.radius > 1.0 {
+                e.radius.min(e.w.min(e.h) * 0.5)
+            } else {
+                e.w.min(e.h) * 0.5
+            };
+            let deg = e.start_angle + norm * e.sweep_angle;
+            let rad = deg * PI / 180.0;
+            let dx = rad.cos();
+            let dy = rad.sin();
+            let nx = -dy;
+            let ny = dx;
+            let tip_r = (r_out - 4.0).max(8.0);
+            let bw = (e.thickness * 0.45).max(2.0);
+            let tail_r = (r_out * 0.22).min(16.0);
+            c.fill_quad(
+                cx - dx * tail_r + nx * bw,
+                cy - dy * tail_r + ny * bw,
+                cx + dx * tip_r + nx,
+                cy + dy * tip_r + ny,
+                cx + dx * tip_r - nx,
+                cy + dy * tip_r - ny,
+                cx - dx * tail_r - nx * bw,
+                cy - dy * tail_r - ny * bw,
+                draw_col,
+            );
+            c.fill_circle(cx, cy, (e.thickness * 0.85).max(5.0), draw_col);
+            c.fill_circle(cx, cy, (e.thickness * 0.40).max(2.5), [255, 255, 255, 255]);
+        }
+        "telltale" => {
+            let on = if is_bool { val > 0.5 } else { norm > 0.01 };
+            if !on && bg_col[3] == 0 {
+                return;
+            }
+            let bg = if on {
+                if border_col[3] > 0 { border_col } else { with_alpha(draw_col, 56) }
+            } else {
+                bg_col
+            };
+            let fg = if on { draw_col } else { [122, 139, 160, 85] };
+            let pr = if e.radius > 0.5 { r } else { e.h * 0.45 };
+            c.fill_round_rect(e.x, e.y, e.w, e.h, pr, bg);
+            let ic_r = (e.h * 0.36).min(11.0);
+            c.fill_circle(e.x + 14.0 + ic_r * 0.4, e.y + e.h * 0.5, ic_r * 0.55, fg);
+            let lbl = if !e.label.is_empty() {
+                e.label.as_str()
+            } else if !val_txt.is_empty() {
+                val_txt.as_str()
+            } else {
+                e.bind.as_str()
+            };
+            if !lbl.is_empty() && e.w >= 54.0 {
+                c.draw_text(
+                    fonts,
+                    e.x + 28.0 + ic_r * 0.6,
+                    e.y + e.h * 0.5 - 8.5,
+                    16.0,
+                    if on { pal.text_primary } else { fg },
+                    TextAlign::Left,
+                    on,
+                    lbl,
+                );
+            }
+        }
+        "curve" => {
+            let bg = if bg_col[3] > 0 { bg_col } else { [13, 20, 32, 153] };
+            c.fill_round_rect(e.x, e.y, e.w, e.h, r, bg);
+            if border_col[3] > 0 {
+                c.stroke_round_rect(e.x, e.y, e.w, e.h, r, 1.0, border_col);
+            }
+            let pad = 12.0;
+            let gx0 = e.x + pad;
+            let gy0 = e.y + if e.label.is_empty() { 12.0 } else { 28.0 };
+            let gw = (e.w - pad * 2.0).max(20.0);
+            let gh = ((e.y + e.h - 12.0) - gy0).max(16.0);
+            if e.min_val < 0.0 && e.max_val > 0.0 {
+                let zf = (0.0 - e.min_val) / span;
+                let zy = gy0 + gh * (1.0 - zf);
+                c.fill_rect(gx0, zy, gw, 1.0, [255, 255, 255, 54]);
+            }
+            let hist = &anim.power_history;
+            let cnt = hist.len().max(2);
+            let th = (e.thickness * 0.3).clamp(2.0, 5.0);
+            let mut prev = (gx0, gy0 + gh * 0.5);
+            for i in 0..cnt {
+                let pv = hist.get(i).copied().unwrap_or(val);
+                let nf = ((pv - e.min_val) / span).clamp(0.0, 1.0);
+                let px = gx0 + (i as f32 / (cnt - 1) as f32) * gw;
+                let py = gy0 + gh * (1.0 - nf);
+                if i > 0 {
+                    c.draw_line_aa(prev.0, prev.1, px, py, th, draw_col);
+                }
+                prev = (px, py);
+            }
+            c.fill_circle(prev.0, prev.1, 4.0, [255, 255, 255, 255]);
+            if !e.label.is_empty() {
+                let hdr = format!("{} {}{}", e.label, val_txt, e.unit);
+                c.draw_text(fonts, gx0, e.y + 4.0, 16.0, pal.text_primary, TextAlign::Left, true, &hdr);
+            }
+        }
+        "image" => {
+            if let Some(png) = assets.get(&e.asset) {
+                let rot = if has_bind && e.sweep_angle.abs() > 0.1 {
+                    Some(e.start_angle + norm * e.sweep_angle)
+                } else {
+                    None
+                };
+                let clip = if has_bind && e.sweep_angle.abs() <= 0.1 {
+                    Some(norm)
+                } else {
+                    None
+                };
+                c.blit_png_box(png, e.x, e.y, e.w, e.h, r, rot, clip);
+            } else {
+                let bg = if bg_col[3] > 0 { bg_col } else { [20, 30, 46, 51] };
+                c.fill_round_rect(e.x, e.y, e.w, e.h, r, bg);
+                let bd = if border_col[3] > 0 { border_col } else { draw_col };
+                c.stroke_round_rect(e.x, e.y, e.w, e.h, r, 1.0, bd);
+                let lbl = if !e.asset.is_empty() { &e.asset } else { "image" };
+                c.draw_text(fonts, e.x + e.w * 0.5, e.y + e.h * 0.5 - 7.0, 13.0, pal.text_muted, TextAlign::Center, false, lbl);
+            }
+        }
+        _ => {}
+    }
+    let _ = spec;
+}
+
+fn render_custom_canvas(
+    c: &mut Canvas,
+    fonts: &mut FontBank,
+    spec: &ThemeSpec,
+    st: &Ae5iTelemetry,
+    anim: &ReactiveAnimState,
+    assets: &BTreeMap<String, Vec<u8>>,
+    pal: &Palette,
+) {
+    let mut order: Vec<usize> = (0..spec.canvas_elements.len()).collect();
+    order.sort_by_key(|&i| (spec.canvas_elements[i].z_index, i));
+    for idx in order {
+        draw_canvas_element(c, fonts, spec, &spec.canvas_elements[idx], st, anim, assets, pal);
+    }
+}
+
 pub fn render_dashboard(
     spec: &ThemeSpec,
     st: &Ae5iTelemetry,
     anim: &ReactiveAnimState,
     bg_png: Option<&[u8]>,
+    fonts: &mut FontBank,
+) -> Canvas {
+    render_dashboard_with_assets(spec, st, anim, bg_png, &BTreeMap::new(), fonts)
+}
+
+pub fn render_dashboard_with_assets(
+    spec: &ThemeSpec,
+    st: &Ae5iTelemetry,
+    anim: &ReactiveAnimState,
+    bg_png: Option<&[u8]>,
+    assets: &BTreeMap<String, Vec<u8>>,
     fonts: &mut FontBank,
 ) -> Canvas {
     let pal = palette(spec);
@@ -1510,7 +2023,9 @@ pub fn render_dashboard(
         c.blit_png_cover(bg, spec.wallpaper_alpha, spec.wallpaper_dim);
     }
 
-    if spec.layout == "hypermi" {
+    if spec.layout == "custom_canvas" {
+        render_custom_canvas(&mut c, fonts, spec, st, anim, assets, &pal);
+    } else if spec.layout == "hypermi" {
         render_hypermi(&mut c, fonts, spec, st, anim, &pal);
     } else {
         draw_top_bar(&mut c, fonts, spec, st, anim, &pal);
@@ -1524,8 +2039,10 @@ pub fn render_dashboard(
         }
     }
 
-    draw_custom_widgets(&mut c, fonts, spec, st, anim, &pal);
-    if spec.layout != "hypermi" {
+    if spec.layout != "custom_canvas" {
+        draw_custom_widgets(&mut c, fonts, spec, st, anim, &pal);
+    }
+    if spec.layout != "hypermi" && spec.layout != "custom_canvas" {
         draw_bottom_dock(&mut c, fonts, spec, st, &pal);
     }
     draw_alert_banner(&mut c, fonts, st, &pal);

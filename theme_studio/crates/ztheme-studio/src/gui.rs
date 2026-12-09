@@ -1,20 +1,22 @@
 use eframe::egui;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 use ztheme_core::anim::ReactiveAnimState;
-use ztheme_core::package::build_ztheme_bytes;
+use ztheme_core::package::build_ztheme_v3_bytes;
 use ztheme_core::protocol::{
     list_themes, preview_boot_anim, push_sim_telemetry, push_theme, reset_theme,
 };
 use ztheme_core::schema::{
-    CustomWidgetSpec, ThemeSpec, SUPPORTED_BINDS, SUPPORTED_BOOT_STYLES, SUPPORTED_CHROME_STYLES,
-    SUPPORTED_LAYOUTS, SUPPORTED_TRANSITIONS,
+    CanvasElementSpec, CustomWidgetSpec, ThemeSpec, MAX_CANVAS_ELEMENTS, SUPPORTED_BINDS,
+    SUPPORTED_BOOT_STYLES, SUPPORTED_CANVAS_BINDS, SUPPORTED_CANVAS_KINDS,
+    SUPPORTED_CHROME_STYLES, SUPPORTED_LAYOUTS, SUPPORTED_TRANSITIONS,
 };
 use ztheme_core::telemetry::{Ae5iTelemetry, ScenarioPreset};
 use ztheme_render::{
-    render_boot_frame, render_dashboard, render_home_menu_preview, render_settings_preview,
-    FontBank, DASH_H, DASH_W,
+    render_boot_frame, render_dashboard_with_assets, render_home_menu_preview,
+    render_settings_preview, FontBank, DASH_H, DASH_W,
 };
 
 pub fn launch_gui() {
@@ -35,20 +37,11 @@ pub fn launch_gui() {
 }
 
 fn install_chinese_font(ctx: &egui::Context) {
-    let mut candidates: Vec<String> = Vec::new();
-    if let Ok(p) = std::env::var("ZTHEME_FONT_MEDIUM") {
-        candidates.push(p);
-    }
-    candidates.extend([
-        "fonts/Alibaba-PuHuiTi-Medium.ttf".into(),
-        r"C:\Windows\Fonts\msyh.ttc".into(),
-        r"C:\Windows\Fonts\simhei.ttf".into(),
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into(),
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".into(),
-        "/System/Library/Fonts/PingFang.ttc".into(),
-    ]);
+    let candidates = [
+        r"C:\Windows\Fonts\msyh.ttc",
+    ];
     for p in candidates {
-        if let Ok(bytes) = fs::read(&p) {
+        if let Ok(bytes) = fs::read(p) {
             let mut defs = egui::FontDefinitions::default();
             defs.font_data
                 .insert("puhuiti".into(), egui::FontData::from_owned(bytes).into());
@@ -64,11 +57,25 @@ fn install_chinese_font(ctx: &egui::Context) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
+    Canvas,
     Dashboard,
     Chrome,
     BootAnim,
     TransitionsDay,
     Widgets,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CanvasDragKind {
+    Move,
+    ResizeBr,
+}
+
+struct CanvasDragState {
+    elem_idx: usize,
+    kind: CanvasDragKind,
+    init_rect: [f32; 4],
+    start_canvas: egui::Pos2,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +102,12 @@ struct ThemeStudioApp {
     auto_animate: bool,
     last_tick: Instant,
     tex: Option<egui::TextureHandle>,
+    assets: BTreeMap<String, Vec<u8>>,
+    selected_canvas_idx: Option<usize>,
+    canvas_drag: Option<CanvasDragState>,
+    show_canvas_hitboxes: bool,
+    snap_grid: f32,
+    import_asset_path: String,
     target_host: String,
     target_port: u16,
     export_dir: String,
@@ -124,10 +137,16 @@ impl ThemeStudioApp {
             auto_animate: true,
             last_tick: Instant::now(),
             tex: None,
+            assets: BTreeMap::new(),
+            selected_canvas_idx: None,
+            canvas_drag: None,
+            show_canvas_hitboxes: true,
+            snap_grid: 4.0,
+            import_asset_path: String::new(),
             target_host: "192.168.0.1".into(),
             target_port: 10950,
-            export_dir: "dist".into(),
-            status_log: "就绪（单主题槽位 v2）：调试仪表/二级页/开机动画，一键下发替换车机".into(),
+            export_dir: "./dist".into(),
+            status_log: "就绪（单主题槽位 v3）：支持自由画布拖拽/缩放与 PNG 贴图打包".into(),
         }
     }
 }
@@ -167,21 +186,317 @@ impl eframe::App for ThemeStudioApp {
                         if ui.selectable_label(sel, lbl).clicked() {
                             self.active_idx = i;
                             self.spec = self.presets[i].clone();
+                            self.selected_canvas_idx = if self.spec.canvas_elements.is_empty() { None } else { Some(0) };
+                            self.canvas_drag = None;
+                            if self.spec.layout == "custom_canvas" {
+                                self.inspector_tab = InspectorTab::Canvas;
+                                self.preview_view = PreviewView::Dashboard;
+                            }
                             self.anim.trigger_boot_sweep();
                         }
                     }
 
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::Canvas, "自由画布 v3");
                         ui.selectable_value(&mut self.inspector_tab, InspectorTab::Dashboard, "主屏配色");
-                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::Chrome, "二级界面 ui_chrome");
-                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::BootAnim, "开机动画 boot_anim");
-                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::TransitionsDay, "转场与日夜");
-                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::Widgets, "扩展组件");
+                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::Chrome, "二级界面");
+                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::BootAnim, "开机动画");
+                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::TransitionsDay, "转场日夜");
+                        ui.selectable_value(&mut self.inspector_tab, InspectorTab::Widgets, "扩展胶囊");
                     });
                     ui.separator();
 
                     match self.inspector_tab {
+                        InspectorTab::Canvas => {
+                            if self.spec.layout != "custom_canvas" {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(255, 196, 80),
+                                    "当前主题为固定模板，切换为 custom_canvas 后可自由拖拽所有元素：",
+                                );
+                                if ui.button("切换为自由画布模式 (custom_canvas v3)").clicked() {
+                                    self.spec.layout = "custom_canvas".into();
+                                    self.spec.schema_version = 3;
+                                    if self.spec.canvas_elements.is_empty() {
+                                        self.spec.canvas_elements.push(CanvasElementSpec {
+                                            id: "speed_main".into(),
+                                            kind: "big_number".into(),
+                                            bind: "speed_kmh".into(),
+                                            unit: "km/h".into(),
+                                            align: "center".into(),
+                                            glow: true,
+                                            font_size: 148,
+                                            min_val: 0.0,
+                                            max_val: 120.0,
+                                            x: 362.0,
+                                            y: 150.0,
+                                            w: 300.0,
+                                            h: 220.0,
+                                            color: self.spec.speed_color.clone(),
+                                            border_color: self.spec.speed_glow.clone(),
+                                            ..Default::default()
+                                        });
+                                        self.selected_canvas_idx = Some(0);
+                                    }
+                                    self.preview_view = PreviewView::Dashboard;
+                                }
+                                ui.separator();
+                            }
+
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.show_canvas_hitboxes, "显示选框/热区");
+                                ui.label("吸附:");
+                                ui.selectable_value(&mut self.snap_grid, 1.0, "1px");
+                                ui.selectable_value(&mut self.snap_grid, 4.0, "4px");
+                                ui.selectable_value(&mut self.snap_grid, 8.0, "8px");
+                                ui.selectable_value(&mut self.snap_grid, 16.0, "16px");
+                            });
+
+                            ui.label(format!("新增元素 ({}/{}):", self.spec.canvas_elements.len(), MAX_CANVAS_ELEMENTS));
+                            ui.horizontal_wrapped(|ui| {
+                                let presets: [(&str, &str, &str, f32, f32); 10] = [
+                                    ("+车速大字", "big_number", "speed_kmh", 260.0, 190.0),
+                                    ("+分段弧", "segmented_arc", "motor_rpm", 220.0, 220.0),
+                                    ("+指针", "needle", "motor_rpm", 200.0, 200.0),
+                                    ("+进度条", "bar", "power_w", 260.0, 44.0),
+                                    ("+分段条", "segmented_bar", "soc_pct", 240.0, 28.0),
+                                    ("+曲线", "curve", "power_w", 300.0, 140.0),
+                                    ("+胶囊", "pill", "odo_km", 200.0, 40.0),
+                                    ("+指示灯", "telltale", "lamp_ready", 110.0, 32.0),
+                                    ("+圆环/框", "rect", "", 220.0, 120.0),
+                                    ("+PNG贴图", "image", "", 120.0, 120.0),
+                                ];
+                                for (lbl, kind, bind, dw, dh) in presets {
+                                    if self.spec.canvas_elements.len() < MAX_CANVAS_ELEMENTS && ui.button(lbl).clicked() {
+                                        let idx = self.spec.canvas_elements.len();
+                                        let mut el = CanvasElementSpec {
+                                            id: format!("{kind}_{idx}"),
+                                            kind: kind.into(),
+                                            bind: bind.into(),
+                                            x: ((idx as f32 * 24.0) % 420.0 + 40.0).min(1024.0 - dw),
+                                            y: ((idx as f32 * 18.0) % 240.0 + 80.0).min(600.0 - dh),
+                                            w: dw,
+                                            h: dh,
+                                            z_index: idx as i32,
+                                            ..Default::default()
+                                        };
+                                        if kind == "big_number" {
+                                            el.align = "center".into();
+                                            el.unit = "km/h".into();
+                                            el.font_size = 132;
+                                            el.max_val = 120.0;
+                                            el.color = "#FFFFFF".into();
+                                            el.border_color = "#38BDF8".into();
+                                            el.glow = true;
+                                        } else if kind == "rect" {
+                                            el.bg_color = "#880D1422".into();
+                                            el.border_color = "#30FFFFFF".into();
+                                            el.radius = 16.0;
+                                        } else if kind == "bar" {
+                                            el.label = "功率".into();
+                                            el.unit = "W".into();
+                                            el.max_val = 6800.0;
+                                        } else if kind == "curve" {
+                                            el.label = "功率曲线".into();
+                                            el.unit = "W".into();
+                                            el.min_val = -2000.0;
+                                            el.max_val = 6800.0;
+                                            el.color = "#34EE8E".into();
+                                            el.bg_color = "#990D1422".into();
+                                            el.radius = 16.0;
+                                        } else if kind == "image" {
+                                            if let Some(first_key) = self.assets.keys().next() {
+                                                el.asset = first_key.clone();
+                                            }
+                                        }
+                                        self.spec.canvas_elements.push(el);
+                                        self.selected_canvas_idx = Some(idx);
+                                    }
+                                }
+                            });
+
+                            ui.separator();
+                            ui.label(format!("PNG 精灵图素材库 ({}/16, <=512KiB):", self.assets.len()));
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(&mut self.import_asset_path);
+                                if ui.button("导入 PNG").clicked() {
+                                    let p = PathBuf::from(self.import_asset_path.trim().trim_matches('"'));
+                                    match fs::read(&p) {
+                                        Ok(bytes) => {
+                                            let png_sig = [0x89u8, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
+                                            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("sprite.png");
+                                            let clean: String = fname
+                                                .chars()
+                                                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c } else { '_' })
+                                                .collect();
+                                            let key = format!("assets/{clean}");
+                                            if !bytes.starts_with(&png_sig) {
+                                                self.status_log = "导入失败: 不是有效 PNG 文件".into();
+                                            } else if bytes.len() > 512 * 1024 {
+                                                self.status_log = "导入失败: PNG 超过 512KiB 上限".into();
+                                            } else if self.assets.len() >= 16 && !self.assets.contains_key(&key) {
+                                                self.status_log = "导入失败: 最多 16 张贴图".into();
+                                            } else {
+                                                self.assets.insert(key.clone(), bytes);
+                                                if let Some(sel) = self.selected_canvas_idx {
+                                                    if let Some(el) = self.spec.canvas_elements.get_mut(sel) {
+                                                        if el.kind == "image" {
+                                                            el.asset = key.clone();
+                                                        }
+                                                    }
+                                                }
+                                                self.status_log = format!("已载入贴图 {key}");
+                                            }
+                                        }
+                                        Err(e) => self.status_log = format!("读取失败: {e}"),
+                                    }
+                                }
+                            });
+                            let mut rm_asset = None;
+                            for (ak, ab) in &self.assets {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{ak} ({} B)", ab.len()));
+                                    if ui.small_button("移除").clicked() {
+                                        rm_asset = Some(ak.clone());
+                                    }
+                                });
+                            }
+                            if let Some(k) = rm_asset {
+                                self.assets.remove(&k);
+                            }
+
+                            ui.separator();
+                            ui.label("图层列表（点击画布可直接选中与拖拽）:");
+                            let mut dup_idx = None;
+                            let mut del_idx = None;
+                            for i in 0..self.spec.canvas_elements.len() {
+                                let el = &self.spec.canvas_elements[i];
+                                let sel = self.selected_canvas_idx == Some(i);
+                                let title = format!(
+                                    "[z{}] {} ({}{})",
+                                    el.z_index,
+                                    if el.id.is_empty() { format!("#{i}") } else { el.id.clone() },
+                                    el.kind,
+                                    if el.bind.is_empty() { String::new() } else { format!(":{}", el.bind) }
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.selectable_label(sel, title).clicked() {
+                                        self.selected_canvas_idx = Some(i);
+                                    }
+                                    if ui.small_button("复制").clicked() && self.spec.canvas_elements.len() < MAX_CANVAS_ELEMENTS {
+                                        dup_idx = Some(i);
+                                    }
+                                    if ui.small_button("删").clicked() {
+                                        del_idx = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(di) = dup_idx {
+                                let mut cloned = self.spec.canvas_elements[di].clone();
+                                cloned.id = format!("{}_copy", cloned.id);
+                                cloned.x = (cloned.x + 16.0).min(1024.0 - cloned.w);
+                                cloned.y = (cloned.y + 16.0).min(600.0 - cloned.h);
+                                self.spec.canvas_elements.push(cloned);
+                                self.selected_canvas_idx = Some(self.spec.canvas_elements.len() - 1);
+                            }
+                            if let Some(ri) = del_idx {
+                                self.spec.canvas_elements.remove(ri);
+                                self.selected_canvas_idx = if self.spec.canvas_elements.is_empty() {
+                                    None
+                                } else {
+                                    Some(ri.min(self.spec.canvas_elements.len() - 1))
+                                };
+                            }
+
+                            if let Some(si) = self.selected_canvas_idx {
+                                if let Some(el) = self.spec.canvas_elements.get_mut(si) {
+                                    ui.separator();
+                                    ui.heading("选中元素属性");
+                                    ui.horizontal(|ui| {
+                                        ui.label("ID:");
+                                        ui.text_edit_singleline(&mut el.id);
+                                    });
+                                    egui::ComboBox::from_id_salt("ce_kind")
+                                        .selected_text(&el.kind)
+                                        .show_ui(ui, |ui| {
+                                            for k in SUPPORTED_CANVAS_KINDS {
+                                                ui.selectable_value(&mut el.kind, k.to_string(), k);
+                                            }
+                                        });
+                                    egui::ComboBox::from_id_salt("ce_bind")
+                                        .selected_text(if el.bind.is_empty() { "<静态>" } else { el.bind.as_str() })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut el.bind, String::new(), "<静态无绑定>");
+                                            for b in SUPPORTED_CANVAS_BINDS {
+                                                ui.selectable_value(&mut el.bind, b.to_string(), b);
+                                            }
+                                        });
+                                    ui.horizontal(|ui| {
+                                        ui.label("显隐条件:");
+                                        ui.text_edit_singleline(&mut el.visible_when);
+                                    });
+                                    if el.kind == "image" || !el.asset.is_empty() {
+                                        ui.horizontal(|ui| {
+                                            ui.label("贴图:");
+                                            ui.text_edit_singleline(&mut el.asset);
+                                        });
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label("文案:");
+                                        ui.text_edit_singleline(&mut el.label);
+                                        ui.label("单位:");
+                                        ui.text_edit_singleline(&mut el.unit);
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("对齐:");
+                                        ui.selectable_value(&mut el.align, "left".into(), "左");
+                                        ui.selectable_value(&mut el.align, "center".into(), "中");
+                                        ui.selectable_value(&mut el.align, "right".into(), "右");
+                                        ui.add(egui::DragValue::new(&mut el.z_index).prefix("Z:"));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::DragValue::new(&mut el.x).speed(1.0).range(0.0..=(1024.0 - el.w).max(0.0)).prefix("X:"));
+                                        ui.add(egui::DragValue::new(&mut el.y).speed(1.0).range(0.0..=(600.0 - el.h).max(0.0)).prefix("Y:"));
+                                        ui.add(egui::DragValue::new(&mut el.w).speed(1.0).range(1.0..=(1024.0 - el.x).max(1.0)).prefix("W:"));
+                                        ui.add(egui::DragValue::new(&mut el.h).speed(1.0).range(1.0..=(600.0 - el.y).max(1.0)).prefix("H:"));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::DragValue::new(&mut el.radius).speed(0.5).range(0.0..=300.0).prefix("圆角/R:"));
+                                        ui.add(egui::DragValue::new(&mut el.thickness).speed(0.5).range(1.0..=48.0).prefix("线宽:"));
+                                        ui.add(egui::DragValue::new(&mut el.font_size).range(12..=170).prefix("字号:"));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::DragValue::new(&mut el.start_angle).range(-360.0..=360.0).prefix("起始°:"));
+                                        ui.add(egui::DragValue::new(&mut el.sweep_angle).range(-360.0..=360.0).prefix("扫角°:"));
+                                        ui.add(egui::DragValue::new(&mut el.segments).range(1..=64).prefix("段数:"));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut el.vertical, "纵向");
+                                        ui.checkbox(&mut el.glow, "外发光");
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::DragValue::new(&mut el.min_val).prefix("Min:"));
+                                        ui.add(egui::DragValue::new(&mut el.max_val).prefix("Max:"));
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::DragValue::new(&mut el.warn_val).prefix("预警:"));
+                                        ui.add(egui::DragValue::new(&mut el.red_val).prefix("红线:"));
+                                    });
+                                    for (cl, cf) in [
+                                        ("主色", &mut el.color),
+                                        ("底色", &mut el.bg_color),
+                                        ("边框/发光", &mut el.border_color),
+                                        ("预警色", &mut el.warn_color),
+                                        ("红线色", &mut el.red_color),
+                                    ] {
+                                        ui.horizontal(|ui| {
+                                            ui.label(cl);
+                                            ui.text_edit_singleline(cf);
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         InspectorTab::Dashboard => {
                             ui.label("基本属性 (Schema v2)");
                             ui.horizontal(|ui| {
@@ -446,7 +761,7 @@ impl eframe::App for ThemeStudioApp {
                         ui.text_edit_singleline(&mut self.export_dir);
                     });
 
-                    if ui.button("导出 .ztheme (v2) + preview.png").clicked() {
+                    if ui.button("导出 .ztheme (v3) + preview.png").clicked() {
                         match self.export_current_theme() {
                             Ok(msg) => self.status_log = msg,
                             Err(e) => self.status_log = format!("导出失败: {e}"),
@@ -497,14 +812,15 @@ impl eframe::App for ThemeStudioApp {
                 });
             });
 
-        // Center: 1024x600 Canvas Preview
+        // Center: 1024x600 Interactive Canvas Preview
         egui::CentralPanel::default().show(ctx, |ui| {
             let canvas = match self.preview_view {
-                PreviewView::Dashboard => render_dashboard(
+                PreviewView::Dashboard => render_dashboard_with_assets(
                     &self.spec,
                     &self.telemetry,
                     &self.anim,
                     self.bg_png.as_deref(),
+                    &self.assets,
                     &mut self.fonts,
                 ),
                 PreviewView::HomeMenu => render_home_menu_preview(&self.spec, &self.telemetry, &mut self.fonts),
@@ -523,9 +839,137 @@ impl eframe::App for ThemeStudioApp {
                 let aspect = DASH_W as f32 / DASH_H as f32;
                 let w = avail.x.min(avail.y * aspect);
                 let h = w / aspect;
-                ui.centered_and_justified(|ui| {
-                    ui.image(egui::load::SizedTexture::new(t.id(), [w, h]));
-                });
+                let resp = ui
+                    .centered_and_justified(|ui| {
+                        ui.add(
+                            egui::Image::new(egui::load::SizedTexture::new(t.id(), [w, h]))
+                                .sense(egui::Sense::click_and_drag()),
+                        )
+                    })
+                    .inner;
+
+                if self.preview_view == PreviewView::Dashboard && self.spec.layout == "custom_canvas" {
+                    let r = resp.rect;
+                    let sx = DASH_W as f32 / r.width().max(1.0);
+                    let sy = DASH_H as f32 / r.height().max(1.0);
+                    let to_canvas = |p: egui::Pos2| -> egui::Pos2 {
+                        egui::pos2(
+                            ((p.x - r.left()) * sx).clamp(0.0, DASH_W as f32),
+                            ((p.y - r.top()) * sy).clamp(0.0, DASH_H as f32),
+                        )
+                    };
+                    let to_screen_rect = |ex: f32, ey: f32, ew: f32, eh: f32| -> egui::Rect {
+                        egui::Rect::from_min_max(
+                            egui::pos2(r.left() + ex / sx, r.top() + ey / sy),
+                            egui::pos2(r.left() + (ex + ew) / sx, r.top() + (ey + eh) / sy),
+                        )
+                    };
+
+                    if self.show_canvas_hitboxes {
+                        let painter = ui.painter_at(r);
+                        for (i, el) in self.spec.canvas_elements.iter().enumerate() {
+                            let sr = to_screen_rect(el.x, el.y, el.w, el.h);
+                            let is_sel = self.selected_canvas_idx == Some(i);
+                            if is_sel {
+                                painter.rect_stroke(
+                                    sr,
+                                    2.0,
+                                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
+                                    egui::StrokeKind::Outside,
+                                );
+                                let hbox = egui::Rect::from_min_size(
+                                    egui::pos2(sr.right() - 8.0, sr.bottom() - 8.0),
+                                    egui::vec2(10.0, 10.0),
+                                );
+                                painter.rect_filled(hbox, 2.0, egui::Color32::from_rgb(56, 189, 248));
+                            } else {
+                                painter.rect_stroke(
+                                    sr,
+                                    2.0,
+                                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                    }
+
+                    if resp.drag_started() {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let cp = to_canvas(pos);
+                            let mut hit: Option<(usize, CanvasDragKind)> = None;
+                            if let Some(si) = self.selected_canvas_idx {
+                                if let Some(el) = self.spec.canvas_elements.get(si) {
+                                    if (cp.x - (el.x + el.w)).abs() <= 14.0 && (cp.y - (el.y + el.h)).abs() <= 14.0 {
+                                        hit = Some((si, CanvasDragKind::ResizeBr));
+                                    }
+                                }
+                            }
+                            if hit.is_none() {
+                                let mut order: Vec<usize> = (0..self.spec.canvas_elements.len()).collect();
+                                order.sort_by_key(|&i| (self.spec.canvas_elements[i].z_index, i));
+                                for &i in order.iter().rev() {
+                                    let el = &self.spec.canvas_elements[i];
+                                    if cp.x >= el.x && cp.x <= el.x + el.w && cp.y >= el.y && cp.y <= el.y + el.h {
+                                        let kind = if (cp.x - (el.x + el.w)).abs() <= 12.0 && (cp.y - (el.y + el.h)).abs() <= 12.0 {
+                                            CanvasDragKind::ResizeBr
+                                        } else {
+                                            CanvasDragKind::Move
+                                        };
+                                        hit = Some((i, kind));
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some((idx, kind)) = hit {
+                                self.selected_canvas_idx = Some(idx);
+                                self.inspector_tab = InspectorTab::Canvas;
+                                let el = &self.spec.canvas_elements[idx];
+                                self.canvas_drag = Some(CanvasDragState {
+                                    elem_idx: idx,
+                                    kind,
+                                    init_rect: [el.x, el.y, el.w, el.h],
+                                    start_canvas: cp,
+                                });
+                            }
+                        }
+                    } else if resp.dragged() {
+                        if let (Some(ds), Some(pos)) = (&self.canvas_drag, resp.interact_pointer_pos()) {
+                            let cp = to_canvas(pos);
+                            let dx = cp.x - ds.start_canvas.x;
+                            let dy = cp.y - ds.start_canvas.y;
+                            let grid = self.snap_grid.max(1.0);
+                            if let Some(el) = self.spec.canvas_elements.get_mut(ds.elem_idx) {
+                                match ds.kind {
+                                    CanvasDragKind::Move => {
+                                        el.x = (((ds.init_rect[0] + dx) / grid).round() * grid).clamp(0.0, DASH_W as f32 - el.w);
+                                        el.y = (((ds.init_rect[1] + dy) / grid).round() * grid).clamp(0.0, DASH_H as f32 - el.h);
+                                    }
+                                    CanvasDragKind::ResizeBr => {
+                                        el.w = (((ds.init_rect[2] + dx) / grid).round() * grid).clamp(8.0, DASH_W as f32 - el.x);
+                                        el.h = (((ds.init_rect[3] + dy) / grid).round() * grid).clamp(8.0, DASH_H as f32 - el.y);
+                                    }
+                                }
+                            }
+                        }
+                    } else if resp.drag_stopped() {
+                        self.canvas_drag = None;
+                    } else if resp.clicked() {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let cp = to_canvas(pos);
+                            let mut order: Vec<usize> = (0..self.spec.canvas_elements.len()).collect();
+                            order.sort_by_key(|&i| (self.spec.canvas_elements[i].z_index, i));
+                            self.selected_canvas_idx = None;
+                            for &i in order.iter().rev() {
+                                let el = &self.spec.canvas_elements[i];
+                                if cp.x >= el.x && cp.x <= el.x + el.w && cp.y >= el.y && cp.y <= el.y + el.h {
+                                    self.selected_canvas_idx = Some(i);
+                                    self.inspector_tab = InspectorTab::Canvas;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         });
     }
@@ -535,41 +979,56 @@ impl ThemeStudioApp {
     fn export_current_theme(&mut self) -> Result<String, String> {
         let dir = PathBuf::from(&self.export_dir);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let pv = render_dashboard(
+        let pv = render_dashboard_with_assets(
             &self.spec,
             &self.telemetry,
             &self.anim,
             self.bg_png.as_deref(),
+            &self.assets,
             &mut self.fonts,
         )
         .to_png_bytes()?;
-        let built = build_ztheme_bytes(&self.spec, self.bg_png.as_deref(), Some(&pv))
-            .map_err(|e| e.to_string())?;
+        let built = build_ztheme_v3_bytes(
+            &self.spec,
+            self.bg_png.as_deref(),
+            Some(&pv),
+            None,
+            &self.assets,
+        )
+        .map_err(|e| e.to_string())?;
         let out_zip = dir.join(format!("{}.ztheme", self.spec.id));
         let out_png = dir.join(format!("{}_preview.png", self.spec.id));
         fs::write(&out_zip, &built.zip_bytes).map_err(|e| e.to_string())?;
         fs::write(&out_png, &pv).map_err(|e| e.to_string())?;
         Ok(format!(
-            "已导出 {} ({} B, md5={})",
+            "已导出 {} ({} B, v{}, md5={})",
             out_zip.display(),
             built.zip_bytes.len(),
+            built.theme.schema_version,
             built.md5_hex
         ))
     }
 
     fn push_current_theme(&mut self) -> Result<String, String> {
-        let pv = render_dashboard(
+        let pv = render_dashboard_with_assets(
             &self.spec,
             &self.telemetry,
             &self.anim,
             self.bg_png.as_deref(),
+            &self.assets,
             &mut self.fonts,
         )
         .to_png_bytes()?;
-        let built = build_ztheme_bytes(&self.spec, self.bg_png.as_deref(), Some(&pv))
-            .map_err(|e| e.to_string())?;
+        let built = build_ztheme_v3_bytes(
+            &self.spec,
+            self.bg_png.as_deref(),
+            Some(&pv),
+            None,
+            &self.assets,
+        )
+        .map_err(|e| e.to_string())?;
         let md5 = push_theme(&self.target_host, self.target_port, &self.spec.id, &built.zip_bytes, true)
             .map_err(|e| e.to_string())?;
-        Ok(format!("已推送并激活 {} (md5={md5})", self.spec.id))
+        Ok(format!("已推送并激活 {} (v{}, md5={md5})", self.spec.id, built.theme.schema_version))
     }
 }

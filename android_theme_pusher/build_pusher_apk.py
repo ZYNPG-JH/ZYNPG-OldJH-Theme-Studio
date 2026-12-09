@@ -13,11 +13,7 @@ import zipfile
 APP_DIR = Path(__file__).resolve().parent
 MANIFEST = APP_DIR / "AndroidManifest.xml"
 SRC_DIR = APP_DIR / "src"
-DEFAULT_THEME_DIST = (
-    (APP_DIR.parent / "theme_studio" / "dist")
-    if (APP_DIR.parent / "theme_studio" / "dist").is_dir()
-    else (APP_DIR.parent / "presets")
-)
+DEFAULT_THEME_DIST = (APP_DIR.parent / "presets" if (APP_DIR.parent / "presets").is_dir() else APP_DIR.parent / "theme_studio" / "dist")
 OUT_APK = APP_DIR / "out" / "MiniDashThemePusher.apk"
 DEBUG_KEYSTORE = APP_DIR / "debug.keystore"
 

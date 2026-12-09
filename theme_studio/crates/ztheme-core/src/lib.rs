@@ -23,7 +23,36 @@ mod tests {
             assert_eq!(unpacked.theme.id, t.id);
             assert_eq!(unpacked.theme.layout, t.layout);
             assert_eq!(unpacked.theme.custom_widgets.len(), t.custom_widgets.len());
+            assert_eq!(unpacked.theme.canvas_elements.len(), t.canvas_elements.len());
         }
+    }
+
+    #[test]
+    fn schema_v3_custom_canvas_assets_roundtrip() {
+        use super::package::build_ztheme_v3_bytes;
+        use super::schema::CanvasElementSpec;
+        use std::collections::BTreeMap;
+
+        let mut t = ThemeSpec::custom_canvas_horizon();
+        t.canvas_elements.push(CanvasElementSpec {
+            id: "badge_img".into(),
+            kind: "image".into(),
+            asset: "assets/badge.png".into(),
+            x: 20.0,
+            y: 70.0,
+            w: 64.0,
+            h: 64.0,
+            ..Default::default()
+        });
+        let fake_png = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', 0, 0, 0, 0];
+        let mut assets = BTreeMap::new();
+        assets.insert("assets/badge.png".to_string(), fake_png.clone());
+
+        let built = build_ztheme_v3_bytes(&t, None, None, None, &assets).expect("pack v3");
+        assert_eq!(built.theme.schema_version, 3);
+        let unpacked = unpack_ztheme_bytes(&built.zip_bytes).expect("unpack v3");
+        assert_eq!(unpacked.theme.schema_version, 3);
+        assert_eq!(unpacked.assets.get("assets/badge.png"), Some(&fake_png));
     }
 
     #[test]
