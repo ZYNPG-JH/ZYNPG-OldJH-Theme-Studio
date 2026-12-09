@@ -56,6 +56,23 @@ mod tests {
     }
 
     #[test]
+    fn schema_v3_1_mecha_and_wcag_contrast() {
+        use super::schema::wcag_contrast_ratio;
+
+        let mecha = ThemeSpec::custom_canvas_mecha();
+        mecha.validate().expect("canvas_mecha must validate");
+        assert_eq!(mecha.layout, "custom_canvas");
+        assert!(mecha.canvas_elements.iter().any(|e| e.kind == "chamfer_rect"));
+        assert!(mecha.canvas_elements.iter().any(|e| e.kind == "dial_ticks"));
+        assert!(mecha.canvas_elements.iter().any(|e| e.kind == "glow"));
+
+        let ratio = wcag_contrast_ratio(&mecha.speed_color, &mecha.bg_top).unwrap();
+        assert!(ratio >= 3.0, "expected >= 3.0 contrast, got {ratio}");
+        let bad = wcag_contrast_ratio("#090C12", "#070910").unwrap();
+        assert!(bad < 3.0);
+    }
+
+    #[test]
     fn anim_state_boot_sweep_and_damping() {
         let mut anim = ReactiveAnimState::default();
         let st = Ae5iTelemetry::from_preset(ScenarioPreset::SportSprint);

@@ -160,17 +160,22 @@ fn run_render_all(out: PathBuf) -> Result<(), String> {
 
     for (idx, t) in presets.iter().enumerate() {
         let st = match t.id.as_str() {
-            "track_pro_custom" | "apex_dial" | "canvas_horizon" => {
+            "track_pro_custom" | "apex_dial" | "canvas_horizon" | "canvas_mecha" => {
                 let mut sp = Ae5iTelemetry::from_preset(ScenarioPreset::SportSprint);
-                if t.id == "canvas_horizon" {
+                if t.id == "canvas_horizon" || t.id == "canvas_mecha" {
                     sp.speed_kmh = 74.0;
                     sp.power_w = 3250;
                     sp.peak_power_w = 4168;
                     sp.motor_rpm = 908;
-                    sp.soc_pct = 78;
+                    sp.soc_pct = 82;
                     sp.range_km = 46.0;
                     sp.odo_km = 1286.0;
+                    sp.avg_speed_kmh = 47.9;
+                    sp.batt_voltage_v = 79.4;
+                    sp.motor_temp_c = 41;
+                    sp.batt_temp_c = 32.0;
                     sp.front_bar = 2.4;
+                    sp.rear_bar = 2.6;
                     sp.driving_mode = 1;
                     sp.lamp_turn_left = false;
                 }
@@ -321,6 +326,24 @@ fn run_pack_all(out: PathBuf) -> Result<(), String> {
             hm.batt_temp_c = 32.0;
             hm.lamp_turn_left = false;
             hm
+        } else if t.id == "canvas_horizon" || t.id == "canvas_mecha" {
+            let mut sp = Ae5iTelemetry::from_preset(ScenarioPreset::SportSprint);
+            sp.speed_kmh = 74.0;
+            sp.power_w = 3250;
+            sp.peak_power_w = 4168;
+            sp.motor_rpm = 908;
+            sp.soc_pct = 82;
+            sp.range_km = 46.0;
+            sp.odo_km = 1286.0;
+            sp.avg_speed_kmh = 47.9;
+            sp.batt_voltage_v = 79.4;
+            sp.motor_temp_c = 41;
+            sp.batt_temp_c = 32.0;
+            sp.front_bar = 2.4;
+            sp.rear_bar = 2.6;
+            sp.driving_mode = 1;
+            sp.lamp_turn_left = false;
+            sp
         } else {
             cruise.clone()
         };

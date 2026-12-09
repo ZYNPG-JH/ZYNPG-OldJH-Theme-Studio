@@ -70,7 +70,7 @@
   - `transitions.page_transition`：`slide_fade` \| `cross_fade` \| `none`
 - **自由画布 `canvas_elements`（Schema v3，`layout == "custom_canvas"`）**：
   - 数量最多 `48` 个；坐标须严格在 `1024×600` 画布内（`x >= 0, y >= 0, w >= 1, h >= 1, x+w <= 1024, y+h <= 600`）；`segments` 范围 `1..64`、`max_val > min_val`。
-  - 至少须包含 1 个绑定 `"speed_kmh"` 的元素（否则报 `missing_speed_element`）；支持 `15` 种 `kind`、`32` 项 `bind` 信号（19 数值 + 13 布尔状态）、`visible_when` 条件显隐与透明阈值门控（`warn_color`/`red_color` Alpha=`00` 时不触发变色）。
+  - 至少须包含 1 个绑定 `"speed_kmh"` 的元素（否则报 `missing_speed_element`）；支持 `18` 种 `kind`（含 `chamfer_rect` / `dial_ticks` / `glow` / 双向 `bar` / 双线性旋转圆角裁剪 `image`）、`32` 项 `bind` 信号（19 数值 + 13 布尔状态）、`visible_when` 条件显隐与透明阈值门控（`warn_color`/`red_color` Alpha=`00` 时不触发变色）。
 - **防黑屏 WCAG 对比度红线**：
   - `speed_color` 对 `bg_top` 相对亮度对比度必须 **`>= 3.0`**（否则报 `low_contrast_speed`）
   - `text_primary` 对 `bg_top` 相对亮度对比度必须 **`>= 3.0`**（否则报 `low_contrast_text`）
@@ -100,5 +100,5 @@
 ## 5. 渲染性能与画质验收红线
 
 - **帧率红线**：在 SPHE8368-U 台架（Vivante GC2D 开启或 `--no-gal2d` NEON 软渲）下，执行 `/application/bin/Launcher --bench` 或 `POST /api/bench`，所有动作平均帧率必须 **`>= 45 FPS`**。
-- **增量一致性红线**：修改 `theme_renderer.cpp` 后，必须通过 `host_verify` 对全部 `7` 套布局（含 `custom_canvas`，各 `6` 帧）及 `7` 种开机动画（各 `12` 帧）的全量/增量脏矩形逐像素对比（**必须 `0 diffs`**）。
+- **增量一致性红线**：修改 `theme_renderer.cpp` 后，必须通过 `host_verify` 对全部 `8` 组布局（6 套内置 + `canvas_horizon` + `canvas_mecha`，各 `6` 帧）及 `7` 种开机动画（各 `12` 帧）的全量/增量脏矩形逐像素对比（**必须 `0 diffs`**）。
 - **高帧率编码守则**：禁止在主渲染循环中执行动态文件 I/O、TTF 解析或大面积每帧全屏软件 Alpha 混合；动态特效（光翼脉冲、星流、重点焦点弹簧阻尼）应绑定 `ThemeRenderer` 脏矩形边界提交 `Gal2D::present_rects`。

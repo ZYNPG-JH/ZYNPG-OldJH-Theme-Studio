@@ -4,13 +4,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 use ztheme_core::anim::ReactiveAnimState;
-use ztheme_core::package::build_ztheme_v3_bytes;
+use ztheme_core::package::{build_ztheme_v3_bytes, unpack_ztheme_bytes};
 use ztheme_core::protocol::{
     list_themes, preview_boot_anim, push_sim_telemetry, push_theme, reset_theme,
 };
 use ztheme_core::schema::{
-    CanvasElementSpec, CustomWidgetSpec, ThemeSpec, MAX_CANVAS_ELEMENTS, SUPPORTED_BINDS,
-    SUPPORTED_BOOT_STYLES, SUPPORTED_CANVAS_BINDS, SUPPORTED_CANVAS_KINDS,
+    wcag_contrast_ratio, CanvasElementSpec, CustomWidgetSpec, ThemeSpec, MAX_CANVAS_ELEMENTS,
+    SUPPORTED_BINDS, SUPPORTED_BOOT_STYLES, SUPPORTED_CANVAS_BINDS, SUPPORTED_CANVAS_KINDS,
     SUPPORTED_CHROME_STYLES, SUPPORTED_LAYOUTS, SUPPORTED_TRANSITIONS,
 };
 use ztheme_core::telemetry::{Ae5iTelemetry, ScenarioPreset};
@@ -107,7 +107,11 @@ struct ThemeStudioApp {
     canvas_drag: Option<CanvasDragState>,
     show_canvas_hitboxes: bool,
     snap_grid: f32,
+    snap_guides: (bool, bool),
+    undo_stack: Vec<ThemeSpec>,
+    redo_stack: Vec<ThemeSpec>,
     import_asset_path: String,
+    load_theme_path: String,
     target_host: String,
     target_port: u16,
     export_dir: String,
@@ -142,11 +146,80 @@ impl ThemeStudioApp {
             canvas_drag: None,
             show_canvas_hitboxes: true,
             snap_grid: 4.0,
+            snap_guides: (false, false),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             import_asset_path: String::new(),
+            load_theme_path: String::new(),
             target_host: "192.168.0.1".into(),
             target_port: 10950,
             export_dir: "./dist".into(),
-            status_log: "就绪（单主题槽位 v3）：支持自由画布拖拽/缩放与 PNG 贴图打包".into(),
+            status_log: "就绪（单主题槽位 v3.1）：支持 18 类元件/撤销重做/智能居中/校验诊断".into(),
+        }
+    }
+
+    fn push_undo(&mut self) {
+        if self.undo_stack.len() >= 64 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.spec.clone());
+        self.redo_stack.clear();
+    }
+
+    fn do_undo(&mut self) {
+        if let Some(prev) = self.undo_stack.pop() {
+            if self.redo_stack.len() >= 64 {
+                self.redo_stack.remove(0);
+            }
+            self.redo_stack.push(self.spec.clone());
+            self.spec = prev;
+            if self.selected_canvas_idx.is_some_and(|i| i >= self.spec.canvas_elements.len()) {
+                self.selected_canvas_idx = self.spec.canvas_elements.len().checked_sub(1);
+            }
+            self.status_log = format!("已撤销（剩余历史 {}）", self.undo_stack.len());
+        }
+    }
+
+    fn do_redo(&mut self) {
+        if let Some(next) = self.redo_stack.pop() {
+            if self.undo_stack.len() >= 64 {
+                self.undo_stack.remove(0);
+            }
+            self.undo_stack.push(self.spec.clone());
+            self.spec = next;
+            if self.selected_canvas_idx.is_some_and(|i| i >= self.spec.canvas_elements.len()) {
+                self.selected_canvas_idx = self.spec.canvas_elements.len().checked_sub(1);
+            }
+            self.status_log = format!("已重做（剩余重做 {}）", self.redo_stack.len());
+        }
+    }
+
+    fn load_theme_from_path(&mut self) -> Result<String, String> {
+        let p = PathBuf::from(self.load_theme_path.trim().trim_matches('"'));
+        let bytes = fs::read(&p).map_err(|e| format!("读取失败 {}: {e}", p.display()))?;
+        self.push_undo();
+        if p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ztheme")) {
+            let pkg = unpack_ztheme_bytes(&bytes).map_err(|e| e.to_string())?;
+            let n_assets = pkg.assets.len();
+            self.spec = pkg.theme;
+            self.bg_png = pkg.bg_png;
+            self.assets = pkg.assets;
+            self.selected_canvas_idx = if self.spec.canvas_elements.is_empty() { None } else { Some(0) };
+            if self.spec.layout == "custom_canvas" {
+                self.inspector_tab = InspectorTab::Canvas;
+                self.preview_view = PreviewView::Dashboard;
+            }
+            Ok(format!("已载入 .ztheme: {} (assets={n_assets})", self.spec.id))
+        } else {
+            let parsed: ThemeSpec = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            parsed.validate().map_err(|e| e.to_string())?;
+            self.spec = parsed;
+            self.selected_canvas_idx = if self.spec.canvas_elements.is_empty() { None } else { Some(0) };
+            if self.spec.layout == "custom_canvas" {
+                self.inspector_tab = InspectorTab::Canvas;
+                self.preview_view = PreviewView::Dashboard;
+            }
+            Ok(format!("已载入 theme.json: {}", self.spec.id))
         }
     }
 }
@@ -172,6 +245,54 @@ impl eframe::App for ThemeStudioApp {
             ctx.request_repaint();
         } else {
             self.anim.snap_to(&self.spec.id, &self.telemetry);
+        }
+
+        if !ctx.wants_keyboard_input() {
+            let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            let shift = ctx.input(|i| i.modifiers.shift);
+            if ctrl && ctx.input(|i| i.key_pressed(egui::Key::Z)) {
+                self.do_undo();
+            } else if ctrl && ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+                self.do_redo();
+            } else if self.preview_view == PreviewView::Dashboard && self.spec.layout == "custom_canvas" {
+                if let Some(si) = self.selected_canvas_idx {
+                    if si < self.spec.canvas_elements.len() {
+                        if ctrl && ctx.input(|i| i.key_pressed(egui::Key::D))
+                            && self.spec.canvas_elements.len() < MAX_CANVAS_ELEMENTS
+                        {
+                            self.push_undo();
+                            let mut cloned = self.spec.canvas_elements[si].clone();
+                            cloned.id = format!("{}_copy", cloned.id);
+                            cloned.x = (cloned.x + 16.0).min(DASH_W as f32 - cloned.w);
+                            cloned.y = (cloned.y + 16.0).min(DASH_H as f32 - cloned.h);
+                            self.spec.canvas_elements.push(cloned);
+                            self.selected_canvas_idx = Some(self.spec.canvas_elements.len() - 1);
+                        } else if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+                            self.push_undo();
+                            self.spec.canvas_elements.remove(si);
+                            self.selected_canvas_idx = if self.spec.canvas_elements.is_empty() {
+                                None
+                            } else {
+                                Some(si.min(self.spec.canvas_elements.len() - 1))
+                            };
+                        } else {
+                            let step = if shift { 1.0 } else { self.snap_grid.max(1.0) };
+                            let mut dx = 0.0_f32;
+                            let mut dy = 0.0_f32;
+                            if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) { dx -= step; }
+                            if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) { dx += step; }
+                            if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) { dy -= step; }
+                            if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) { dy += step; }
+                            if dx != 0.0 || dy != 0.0 {
+                                self.push_undo();
+                                let el = &mut self.spec.canvas_elements[si];
+                                el.x = (el.x + dx).clamp(0.0, DASH_W as f32 - el.w);
+                                el.y = (el.y + dy).clamp(0.0, DASH_H as f32 - el.h);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Left: Presets + Palette + Custom Widgets
@@ -244,6 +365,14 @@ impl eframe::App for ThemeStudioApp {
                             }
 
                             ui.horizontal(|ui| {
+                                if ui.add_enabled(!self.undo_stack.is_empty(), egui::Button::new("↩ 撤销 (Ctrl+Z)")).clicked() {
+                                    self.do_undo();
+                                }
+                                if ui.add_enabled(!self.redo_stack.is_empty(), egui::Button::new("↪ 重做 (Ctrl+Y)")).clicked() {
+                                    self.do_redo();
+                                }
+                            });
+                            ui.horizontal(|ui| {
                                 ui.checkbox(&mut self.show_canvas_hitboxes, "显示选框/热区");
                                 ui.label("吸附:");
                                 ui.selectable_value(&mut self.snap_grid, 1.0, "1px");
@@ -254,8 +383,11 @@ impl eframe::App for ThemeStudioApp {
 
                             ui.label(format!("新增元素 ({}/{}):", self.spec.canvas_elements.len(), MAX_CANVAS_ELEMENTS));
                             ui.horizontal_wrapped(|ui| {
-                                let presets: [(&str, &str, &str, f32, f32); 10] = [
+                                let presets: [(&str, &str, &str, f32, f32); 13] = [
                                     ("+车速大字", "big_number", "speed_kmh", 260.0, 190.0),
+                                    ("+机甲卡", "chamfer_rect", "", 240.0, 180.0),
+                                    ("+刻度环", "dial_ticks", "speed_kmh", 260.0, 260.0),
+                                    ("+氛围光晕", "glow", "speed_kmh", 280.0, 280.0),
                                     ("+分段弧", "segmented_arc", "motor_rpm", 220.0, 220.0),
                                     ("+指针", "needle", "motor_rpm", 200.0, 200.0),
                                     ("+进度条", "bar", "power_w", 260.0, 44.0),
@@ -263,11 +395,12 @@ impl eframe::App for ThemeStudioApp {
                                     ("+曲线", "curve", "power_w", 300.0, 140.0),
                                     ("+胶囊", "pill", "odo_km", 200.0, 40.0),
                                     ("+指示灯", "telltale", "lamp_ready", 110.0, 32.0),
-                                    ("+圆环/框", "rect", "", 220.0, 120.0),
+                                    ("+矩形框", "rect", "", 220.0, 120.0),
                                     ("+PNG贴图", "image", "", 120.0, 120.0),
                                 ];
                                 for (lbl, kind, bind, dw, dh) in presets {
                                     if self.spec.canvas_elements.len() < MAX_CANVAS_ELEMENTS && ui.button(lbl).clicked() {
+                                        self.push_undo();
                                         let idx = self.spec.canvas_elements.len();
                                         let mut el = CanvasElementSpec {
                                             id: format!("{kind}_{idx}"),
@@ -288,10 +421,21 @@ impl eframe::App for ThemeStudioApp {
                                             el.color = "#FFFFFF".into();
                                             el.border_color = "#38BDF8".into();
                                             el.glow = true;
-                                        } else if kind == "rect" {
-                                            el.bg_color = "#880D1422".into();
+                                        } else if kind == "rect" || kind == "chamfer_rect" {
+                                            el.bg_color = "#BE0F1624".into();
                                             el.border_color = "#30FFFFFF".into();
-                                            el.radius = 16.0;
+                                            el.color = "#FFFFD000".into();
+                                            el.radius = if kind == "chamfer_rect" { 14.0 } else { 16.0 };
+                                        } else if kind == "dial_ticks" {
+                                            el.segments = 25;
+                                            el.thickness = 12.0;
+                                            el.max_val = 120.0;
+                                            el.color = "#FFFFD000".into();
+                                            el.bg_color = "#44FFFFFF".into();
+                                        } else if kind == "glow" {
+                                            el.max_val = 120.0;
+                                            el.color = "#4038BDF8".into();
+                                            el.z_index = 0;
                                         } else if kind == "bar" {
                                             el.label = "功率".into();
                                             el.unit = "W".into();
@@ -314,6 +458,50 @@ impl eframe::App for ThemeStudioApp {
                                     }
                                 }
                             });
+                            if let Some(si) = self.selected_canvas_idx {
+                                if si < self.spec.canvas_elements.len() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("对齐/层级:");
+                                        if ui.small_button("左齐").clicked() {
+                                            self.push_undo();
+                                            self.spec.canvas_elements[si].x = 24.0;
+                                        }
+                                        if ui.small_button("水平居中").clicked() {
+                                            self.push_undo();
+                                            let w = self.spec.canvas_elements[si].w;
+                                            self.spec.canvas_elements[si].x = (512.0 - w * 0.5).clamp(0.0, DASH_W as f32 - w);
+                                        }
+                                        if ui.small_button("右齐").clicked() {
+                                            self.push_undo();
+                                            let w = self.spec.canvas_elements[si].w;
+                                            self.spec.canvas_elements[si].x = (1000.0 - w).clamp(0.0, DASH_W as f32 - w);
+                                        }
+                                        if ui.small_button("垂直居中").clicked() {
+                                            self.push_undo();
+                                            let h = self.spec.canvas_elements[si].h;
+                                            self.spec.canvas_elements[si].y = (300.0 - h * 0.5).clamp(0.0, DASH_H as f32 - h);
+                                        }
+                                        if ui.small_button("上移z").clicked() {
+                                            self.push_undo();
+                                            self.spec.canvas_elements[si].z_index += 1;
+                                        }
+                                        if ui.small_button("下移z").clicked() {
+                                            self.push_undo();
+                                            self.spec.canvas_elements[si].z_index -= 1;
+                                        }
+                                        if ui.small_button("置顶").clicked() {
+                                            self.push_undo();
+                                            let mx = self.spec.canvas_elements.iter().map(|e| e.z_index).max().unwrap_or(0);
+                                            self.spec.canvas_elements[si].z_index = mx + 1;
+                                        }
+                                        if ui.small_button("置底").clicked() {
+                                            self.push_undo();
+                                            let mn = self.spec.canvas_elements.iter().map(|e| e.z_index).min().unwrap_or(0);
+                                            self.spec.canvas_elements[si].z_index = mn - 1;
+                                        }
+                                    });
+                                }
+                            }
 
                             ui.separator();
                             ui.label(format!("PNG 精灵图素材库 ({}/16, <=512KiB):", self.assets.len()));
@@ -751,7 +939,43 @@ impl eframe::App for ThemeStudioApp {
                     }
 
                     ui.separator();
-                    ui.heading("单主题槽位下发 (:10950)");
+                    ui.heading("实时校验与性能诊断");
+                    match self.spec.validate() {
+                        Ok(()) => ui.colored_label(egui::Color32::from_rgb(52, 238, 142), "✓ Schema 校验通过（可安全下发）"),
+                        Err(e) => ui.colored_label(egui::Color32::from_rgb(255, 79, 88), format!("✗ 校验失败: {e}")),
+                    };
+                    if let (Some(sc), Some(tc)) = (
+                        wcag_contrast_ratio(&self.spec.speed_color, &self.spec.bg_top),
+                        wcag_contrast_ratio(&self.spec.text_primary, &self.spec.bg_top),
+                    ) {
+                        let ok = sc >= 3.0 && tc >= 3.0;
+                        let col = if ok { egui::Color32::from_rgb(56, 189, 248) } else { egui::Color32::from_rgb(255, 160, 64) };
+                        ui.colored_label(col, format!("WCAG 对比度: 车速 {sc:.1}:1 | 文本 {tc:.1}:1 (>=3.0)"));
+                    }
+                    if self.spec.layout == "custom_canvas" {
+                        let static_n = self.spec.canvas_elements.iter()
+                            .filter(|e| e.bind.is_empty() && e.visible_when.is_empty() && e.kind != "curve")
+                            .count();
+                        let dyn_n = self.spec.canvas_elements.len().saturating_sub(static_n);
+                        let dyn_area: f32 = self.spec.canvas_elements.iter()
+                            .filter(|e| !(e.bind.is_empty() && e.visible_when.is_empty() && e.kind != "curve"))
+                            .map(|e| e.w * e.h)
+                            .sum();
+                        let pct = (dyn_area * 100.0 / (DASH_W as f32 * DASH_H as f32)).min(100.0);
+                        ui.label(format!("静态烘焙: {static_n} | 动态元件: {dyn_n} | 脏区占比 ~{pct:.0}%"));
+                    }
+
+                    ui.separator();
+                    ui.heading("文件加载与单槽位下发 (:10950)");
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut self.load_theme_path);
+                        if ui.button("加载 .ztheme/.json").clicked() {
+                            match self.load_theme_from_path() {
+                                Ok(msg) => self.status_log = msg,
+                                Err(e) => self.status_log = format!("加载失败: {e}"),
+                            }
+                        }
+                    });
                     ui.horizontal(|ui| {
                         ui.label("目标IP:");
                         ui.text_edit_singleline(&mut self.target_host);
@@ -891,6 +1115,20 @@ impl eframe::App for ThemeStudioApp {
                                 );
                             }
                         }
+                        if self.snap_guides.0 {
+                            let mx = r.left() + 512.0 / sx;
+                            painter.line_segment(
+                                [egui::pos2(mx, r.top()), egui::pos2(mx, r.bottom())],
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 208, 0)),
+                            );
+                        }
+                        if self.snap_guides.1 {
+                            let my = r.top() + 300.0 / sy;
+                            painter.line_segment(
+                                [egui::pos2(r.left(), my), egui::pos2(r.right(), my)],
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 208, 0)),
+                            );
+                        }
                     }
 
                     if resp.drag_started() {
@@ -921,6 +1159,7 @@ impl eframe::App for ThemeStudioApp {
                                 }
                             }
                             if let Some((idx, kind)) = hit {
+                                self.push_undo();
                                 self.selected_canvas_idx = Some(idx);
                                 self.inspector_tab = InspectorTab::Canvas;
                                 let el = &self.spec.canvas_elements[idx];
@@ -933,6 +1172,7 @@ impl eframe::App for ThemeStudioApp {
                             }
                         }
                     } else if resp.dragged() {
+                        self.snap_guides = (false, false);
                         if let (Some(ds), Some(pos)) = (&self.canvas_drag, resp.interact_pointer_pos()) {
                             let cp = to_canvas(pos);
                             let dx = cp.x - ds.start_canvas.x;
@@ -941,8 +1181,18 @@ impl eframe::App for ThemeStudioApp {
                             if let Some(el) = self.spec.canvas_elements.get_mut(ds.elem_idx) {
                                 match ds.kind {
                                     CanvasDragKind::Move => {
-                                        el.x = (((ds.init_rect[0] + dx) / grid).round() * grid).clamp(0.0, DASH_W as f32 - el.w);
-                                        el.y = (((ds.init_rect[1] + dy) / grid).round() * grid).clamp(0.0, DASH_H as f32 - el.h);
+                                        let mut nx = (((ds.init_rect[0] + dx) / grid).round() * grid).clamp(0.0, DASH_W as f32 - el.w);
+                                        let mut ny = (((ds.init_rect[1] + dy) / grid).round() * grid).clamp(0.0, DASH_H as f32 - el.h);
+                                        if ((nx + el.w * 0.5) - 512.0).abs() <= 6.0 {
+                                            nx = (512.0 - el.w * 0.5).clamp(0.0, DASH_W as f32 - el.w);
+                                            self.snap_guides.0 = true;
+                                        }
+                                        if ((ny + el.h * 0.5) - 300.0).abs() <= 6.0 {
+                                            ny = (300.0 - el.h * 0.5).clamp(0.0, DASH_H as f32 - el.h);
+                                            self.snap_guides.1 = true;
+                                        }
+                                        el.x = nx;
+                                        el.y = ny;
                                     }
                                     CanvasDragKind::ResizeBr => {
                                         el.w = (((ds.init_rect[2] + dx) / grid).round() * grid).clamp(8.0, DASH_W as f32 - el.x);
@@ -953,6 +1203,7 @@ impl eframe::App for ThemeStudioApp {
                         }
                     } else if resp.drag_stopped() {
                         self.canvas_drag = None;
+                        self.snap_guides = (false, false);
                     } else if resp.clicked() {
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let cp = to_canvas(pos);

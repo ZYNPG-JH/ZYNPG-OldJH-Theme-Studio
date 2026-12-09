@@ -1632,6 +1632,46 @@ fn draw_canvas_element(
                 );
             }
         }
+        "chamfer_rect" => {
+            let fill_col = if bg_col[3] > 0 {
+                bg_col
+            } else if border_col[3] == 0 {
+                draw_col
+            } else {
+                [0, 0, 0, 0]
+            };
+            let accent = if bg_col[3] > 0 { draw_col } else { [0, 0, 0, 0] };
+            let ch = if e.radius > 0.5 { e.radius } else { 12.0 };
+            c.fill_chamfer_rect(
+                e.x,
+                e.y,
+                e.w,
+                e.h,
+                ch,
+                e.thickness,
+                fill_col,
+                border_col,
+                accent,
+                e.vertical,
+            );
+        }
+        "glow" => {
+            if draw_col[3] == 0 {
+                return;
+            }
+            let rx = (e.w * 0.5).max(4.0);
+            let ry = (e.h * 0.5).max(4.0);
+            let clip = [e.x, e.y, e.x + e.w, e.y + e.h];
+            c.draw_elliptical_glow(
+                e.x + e.w * 0.5,
+                e.y + e.h * 0.5,
+                rx,
+                ry,
+                clip,
+                [draw_col[0], draw_col[1], draw_col[2]],
+                draw_col[3] as f32 / 255.0,
+            );
+        }
         "line" => {
             let th = e.thickness.max(1.0);
             if e.w >= e.h && !e.vertical {
@@ -1766,7 +1806,21 @@ fn draw_canvas_element(
             }
             let rr = r.max(2.0).min(bw * 0.5).min(bh * 0.5);
             c.fill_round_rect(bx, by, bw, bh, rr, track);
-            if norm > 0.01 {
+            if e.min_val < 0.0 && e.max_val > 0.0 && has_bind && !e.vertical {
+                let zero_f = (0.0 - e.min_val) / span;
+                let zx = bx + bw * zero_f;
+                if val > 0.01 {
+                    let pfrac = (val / e.max_val).clamp(0.0, 1.0);
+                    let fw = ((bx + bw - zx) * pfrac).max(rr * 1.5).min(bw - (zx - bx));
+                    c.fill_round_rect(zx, by, fw, bh, rr, draw_col);
+                } else if val < -0.01 {
+                    let nfrac = (val / e.min_val).clamp(0.0, 1.0);
+                    let fw = ((zx - bx) * nfrac).max(rr * 1.5);
+                    let ncol = if border_col[3] > 0 { border_col } else { [52, 238, 142, 255] };
+                    c.fill_round_rect((zx - fw).max(bx), by, fw, bh, rr, ncol);
+                }
+                c.fill_round_rect(zx - 1.5, by - 1.0, 3.0, bh + 2.0, 1.5, [255, 255, 255, 238]);
+            } else if norm > 0.01 {
                 if e.vertical {
                     let fh = (bh * norm).max(rr * 2.0);
                     c.fill_round_rect(bx, by + bh - fh, bw, fh, rr, draw_col);
@@ -1844,12 +1898,51 @@ fn draw_canvas_element(
                     c.fill_arc_ring(cx, cy, r_in, r_out, sa, sb, sc);
                 }
             }
-            if e.h >= 84.0 && has_bind {
+            if e.h >= 84.0 && has_bind && (!e.label.is_empty() || e.font_size >= 20) {
                 let npx = if e.font_size >= 24 { 22.0 } else { 17.0 };
                 c.draw_text(fonts, cx, cy - npx * 0.5, npx, pal.text_primary, TextAlign::Center, true, &val_txt);
                 if !e.label.is_empty() {
                     c.draw_text(fonts, cx, cy + 14.0, 14.0, pal.text_muted, TextAlign::Center, false, &e.label);
                 }
+            }
+        }
+        "dial_ticks" => {
+            let cx = e.x + e.w * 0.5;
+            let cy = e.y + e.h * 0.5;
+            let r_out = if e.radius > 1.0 {
+                e.radius.min(e.w.min(e.h) * 0.5)
+            } else {
+                e.w.min(e.h) * 0.5
+            };
+            let segs = e.segments.clamp(4, 64);
+            let sw = if e.sweep_angle.abs() < 1.0 {
+                270.0
+            } else {
+                e.sweep_angle.clamp(-360.0, 360.0)
+            };
+            let track = if bg_col[3] > 0 { bg_col } else { [255, 255, 255, 68] };
+            let end_i = if sw.abs() >= 359.5 { segs - 1 } else { segs };
+            for i in 0..=end_i {
+                let frac = i as f32 / segs as f32;
+                let rad = (e.start_angle + sw * frac) * PI / 180.0;
+                let is_major = (i % 5) == 0;
+                let tlen = e.thickness.max(5.0) * if is_major { 1.55 } else { 1.0 };
+                let r_in = (r_out - tlen).max(4.0);
+                let lit = if has_bind { frac <= norm + 0.002 } else { true };
+                let tc = if lit {
+                    if has_bind { pick_canvas_color(e, e.min_val + span * frac, pal) } else { draw_col }
+                } else {
+                    track
+                };
+                let (ca, sa) = (rad.cos(), rad.sin());
+                c.draw_line_aa(
+                    cx + ca * r_in,
+                    cy + sa * r_in,
+                    cx + ca * r_out,
+                    cy + sa * r_out,
+                    if is_major { 2.6 } else { 1.4 },
+                    tc,
+                );
             }
         }
         "needle" => {

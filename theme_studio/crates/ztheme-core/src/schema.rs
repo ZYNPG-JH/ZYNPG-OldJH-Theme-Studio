@@ -25,8 +25,9 @@ pub enum SchemaError {
 
 pub const MAX_CANVAS_ELEMENTS: usize = 48;
 
-pub const SUPPORTED_CANVAS_KINDS: [&str; 15] = [
+pub const SUPPORTED_CANVAS_KINDS: [&str; 18] = [
     "rect",
+    "chamfer_rect",
     "line",
     "circle",
     "label",
@@ -37,9 +38,11 @@ pub const SUPPORTED_CANVAS_KINDS: [&str; 15] = [
     "segmented_bar",
     "arc",
     "segmented_arc",
+    "dial_ticks",
     "needle",
     "telltale",
     "curve",
+    "glow",
     "image",
 ];
 
@@ -518,6 +521,30 @@ pub fn parse_hex_rgba(s: &str) -> Option<[u8; 4]> {
         ]);
     }
     None
+}
+
+fn srgb_to_linear(c: u8) -> f32 {
+    let x = (c as f32) / 255.0;
+    if x <= 0.03928 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes WCAG relative contrast ratio between `fg` (composited over `bg`) and opaque `bg`.
+pub fn wcag_contrast_ratio(fg: &str, bg: &str) -> Option<f32> {
+    let f = parse_hex_rgba(fg)?;
+    let b = parse_hex_rgba(bg)?;
+    let a = f[3] as f32 / 255.0;
+    let inv = 1.0 - a;
+    let r = (f[0] as f32 * a + b[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    let g = (f[1] as f32 * a + b[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    let bl = (f[2] as f32 * a + b[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    let l1 = 0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(bl);
+    let l2 = 0.2126 * srgb_to_linear(b[0]) + 0.7152 * srgb_to_linear(b[1]) + 0.0722 * srgb_to_linear(b[2]);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    Some((hi + 0.05) / (lo + 0.05))
 }
 
 impl ThemeSpec {
@@ -1271,9 +1298,243 @@ impl ThemeSpec {
         }
     }
 
+    pub fn custom_canvas_mecha() -> Self {
+        Self {
+            schema_version: 3,
+            id: "canvas_mecha".into(),
+            name: "自由画布 · 机甲星环".into(),
+            layout: "custom_canvas".into(),
+            author: "ZYNPG-JH".into(),
+            subtitle: "Schema v3.1 切角机甲卡片 · 刻度环 · 氛围光晕".into(),
+            bg_top: "#070910".into(),
+            bg_bottom: "#0D1322".into(),
+            surface_fill: "#BE0F1624".into(),
+            text_primary: "#F8FAFC".into(),
+            text_muted: "#94A3B8".into(),
+            accent_cyan: "#38BDF8".into(),
+            accent_green: "#34EE8E".into(),
+            accent_orange: "#FFD000".into(),
+            accent_red: "#E61E2A".into(),
+            accent_regen: "#34EE8E".into(),
+            speed_color: "#FFFFFF".into(),
+            speed_glow: "#FFD000".into(),
+            wallpaper_alpha: 0.72,
+            wallpaper_dim: 0.50,
+            ramp_max_speed: 120,
+            ramp_warn_speed: 75,
+            ramp_red_speed: 95,
+            power_max_w: 6800,
+            power_min_w: -2000,
+            is_light: false,
+            show_tpms: true,
+            show_power_arc: true,
+            show_speed_ramp: true,
+            show_battery_bars: true,
+            show_clock: true,
+            show_voltage: true,
+            show_odo: true,
+            show_boot_sweep: false,
+            show_fps_hud: false,
+            enable_animations: true,
+            anim_intensity: 1.0,
+            ui_chrome: UiChromeSpec::cyber_dark("#FFFFD000"),
+            boot_anim: BootAnimSpec {
+                enabled: true,
+                style: "mecha_reactor".into(),
+                duration_ms: 850,
+                show_boot_sweep: false,
+                bg_color: "#FF070910".into(),
+                primary_color: "#FFFFD000".into(),
+                secondary_color: "#FFE61E2A".into(),
+                logo_text: "MECHA v3.1".into(),
+                subtitle_text: "CHAMFER WING · DIAL TICKS · BIDIR BAR".into(),
+            },
+            transitions: TransitionSpec::default(),
+            day_palette: DayPaletteSpec {
+                enabled: false,
+                ..DayPaletteSpec::default()
+            },
+            custom_widgets: Vec::new(),
+            canvas_elements: vec![
+                CanvasElementSpec {
+                    id: "top_hdr".into(), kind: "chamfer_rect".into(),
+                    x: 20.0, y: 12.0, w: 984.0, h: 46.0, radius: 10.0, thickness: 6.0,
+                    color: "#FFFFD000".into(), bg_color: "#AA0F1624".into(), border_color: "#33FFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "title_lbl".into(), kind: "label".into(), label: "MECHA CANVAS v3.1".into(),
+                    x: 42.0, y: 18.0, w: 240.0, h: 34.0, font_size: 17, color: "#FFD000".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "clock_txt".into(), kind: "text".into(), bind: "clock".into(), align: "center".into(),
+                    x: 442.0, y: 18.0, w: 140.0, h: 34.0, font_size: 22, color: "#F8FAFC".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "ready_tt".into(), kind: "telltale".into(), bind: "lamp_ready".into(), label: "READY".into(),
+                    x: 876.0, y: 19.0, w: 110.0, h: 32.0, color: "#34EE8E".into(), bg_color: "#22101A28".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "left_wing".into(), kind: "chamfer_rect".into(),
+                    x: 22.0, y: 76.0, w: 256.0, h: 426.0, radius: 14.0, thickness: 9.0,
+                    color: "#FFFFD000".into(), bg_color: "#BE0F1624".into(), border_color: "#2EFFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "soc_txt".into(), kind: "text".into(), bind: "soc_pct".into(), label: "剩余电量".into(), unit: "%".into(),
+                    x: 40.0, y: 96.0, w: 218.0, h: 40.0, font_size: 22, color: "#F8FAFC".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "soc_seg".into(), kind: "segmented_bar".into(), bind: "soc_pct".into(),
+                    segments: 10, min_val: 0.0, max_val: 100.0, x: 40.0, y: 148.0, w: 218.0, h: 26.0,
+                    color: "#FFD000".into(), bg_color: "#441C283B".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "rng_txt".into(), kind: "text".into(), bind: "range_km".into(), label: "续航".into(), unit: "km".into(),
+                    x: 40.0, y: 192.0, w: 218.0, h: 36.0, font_size: 17, color: "#FFD000".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "volt_txt".into(), kind: "text".into(), bind: "batt_voltage_v".into(), label: "电压".into(), unit: "V".into(),
+                    x: 40.0, y: 240.0, w: 218.0, h: 34.0, font_size: 17, color: "#94A3B8".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "tpms_f".into(), kind: "pill".into(), bind: "front_bar".into(), label: "前胎压".into(), unit: "bar".into(),
+                    x: 40.0, y: 390.0, w: 218.0, h: 40.0, color: "#38BDF8".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "tpms_r".into(), kind: "pill".into(), bind: "rear_bar".into(), label: "后胎压".into(), unit: "bar".into(),
+                    x: 40.0, y: 442.0, w: 218.0, h: 40.0, color: "#34EE8E".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "dial_glow".into(), kind: "glow".into(), bind: "speed_kmh".into(),
+                    min_val: 0.0, max_val: 120.0, warn_val: 75.0, red_val: 95.0,
+                    x: 318.0, y: 86.0, w: 388.0, h: 388.0,
+                    color: "#34FFD000".into(), warn_color: "#44FF9F0A".into(), red_color: "#58E61E2A".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "dial_ring_bg".into(), kind: "circle".into(),
+                    x: 332.0, y: 100.0, w: 360.0, h: 360.0, radius: 180.0, thickness: 8.0,
+                    bg_color: "#280C121E".into(), border_color: "#33FFFFFF".into(), z_index: 1,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "dial_ticks".into(), kind: "dial_ticks".into(), bind: "speed_kmh".into(),
+                    start_angle: 135.0, sweep_angle: 270.0, segments: 25, thickness: 12.0,
+                    min_val: 0.0, max_val: 120.0, warn_val: 75.0, red_val: 95.0,
+                    x: 346.0, y: 114.0, w: 332.0, h: 332.0,
+                    color: "#FFD000".into(), bg_color: "#44FFFFFF".into(), warn_color: "#FF9F0A".into(), red_color: "#E61E2A".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "spd_arc".into(), kind: "arc".into(), bind: "speed_kmh".into(),
+                    start_angle: 135.0, sweep_angle: 270.0, thickness: 14.0,
+                    min_val: 0.0, max_val: 120.0, warn_val: 75.0, red_val: 95.0,
+                    x: 336.0, y: 104.0, w: 352.0, h: 352.0,
+                    color: "#FFD000".into(), bg_color: "#28FFFFFF".into(), warn_color: "#FF9F0A".into(), red_color: "#E61E2A".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "spd_big".into(), kind: "big_number".into(), bind: "speed_kmh".into(), unit: "km/h".into(),
+                    align: "center".into(), glow: true, font_size: 140,
+                    min_val: 0.0, max_val: 120.0, warn_val: 75.0, red_val: 95.0,
+                    x: 368.0, y: 152.0, w: 288.0, h: 216.0,
+                    color: "#FFFFFF".into(), warn_color: "#FFD000".into(), red_color: "#FF3B30".into(), border_color: "#FFD000".into(), z_index: 3,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "fg_badge_lbl".into(), kind: "label".into(), label: "MECHA-ZEEHO".into(), align: "center".into(),
+                    x: 412.0, y: 366.0, w: 200.0, h: 28.0, font_size: 17, color: "#E2E8F0".into(), z_index: 4,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "emblem_ring".into(), kind: "circle".into(),
+                    x: 484.0, y: 404.0, w: 56.0, h: 56.0, radius: 28.0, thickness: 14.0,
+                    bg_color: "#FF121826".into(), border_color: "#FFE61E2A".into(), z_index: 4,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "emblem_core".into(), kind: "circle".into(),
+                    x: 499.0, y: 419.0, w: 26.0, h: 26.0, radius: 13.0, thickness: 4.0,
+                    bg_color: "#FFFFD000".into(), border_color: "#FFE61E2A".into(), z_index: 5,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "right_wing".into(), kind: "chamfer_rect".into(), vertical: true,
+                    x: 746.0, y: 76.0, w: 256.0, h: 426.0, radius: 14.0, thickness: 9.0,
+                    color: "#FFE61E2A".into(), bg_color: "#BE0F1624".into(), border_color: "#2EFFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "pwr_bidir".into(), kind: "bar".into(), bind: "power_w".into(), label: "实时功率".into(), unit: "W".into(),
+                    min_val: -2000.0, max_val: 6800.0, radius: 10.0,
+                    x: 764.0, y: 96.0, w: 218.0, h: 48.0,
+                    color: "#E61E2A".into(), border_color: "#34EE8E".into(), bg_color: "#55182232".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "pwr_curve".into(), kind: "curve".into(), bind: "power_w".into(), label: "功率".into(), unit: "W".into(),
+                    min_val: -2000.0, max_val: 6800.0, thickness: 10.0, radius: 14.0,
+                    x: 764.0, y: 164.0, w: 218.0, h: 156.0,
+                    color: "#34EE8E".into(), bg_color: "#880D1422".into(), border_color: "#26FFFFFF".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "rpm_bar".into(), kind: "segmented_bar".into(), bind: "motor_rpm".into(),
+                    segments: 12, min_val: 0.0, max_val: 1600.0, warn_val: 1100.0, red_val: 1350.0,
+                    x: 764.0, y: 340.0, w: 218.0, h: 24.0,
+                    color: "#38BDF8".into(), warn_color: "#FFD000".into(), red_color: "#E61E2A".into(), bg_color: "#441C283B".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "mt_pill".into(), kind: "pill".into(), bind: "motor_temp_c".into(), label: "电机".into(), unit: "C".into(),
+                    x: 764.0, y: 390.0, w: 218.0, h: 40.0, color: "#FFD000".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "bt_pill".into(), kind: "pill".into(), bind: "batt_temp_c".into(), label: "电池".into(), unit: "C".into(),
+                    x: 764.0, y: 442.0, w: 218.0, h: 40.0, color: "#34EE8E".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "bot_bar".into(), kind: "chamfer_rect".into(),
+                    x: 22.0, y: 516.0, w: 980.0, h: 68.0, radius: 12.0, thickness: 6.0,
+                    color: "#FF38BDF8".into(), bg_color: "#AA0F1624".into(), border_color: "#30FFFFFF".into(), z_index: 0,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "odo_pill".into(), kind: "pill".into(), bind: "odo_km".into(), label: "总里程".into(), unit: "km".into(),
+                    x: 42.0, y: 530.0, w: 240.0, h: 40.0, color: "#38BDF8".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "avg_pill".into(), kind: "pill".into(), bind: "avg_speed_kmh".into(), label: "均速".into(), unit: "km/h".into(),
+                    x: 300.0, y: 530.0, w: 210.0, h: 40.0, color: "#34EE8E".into(), z_index: 2,
+                    ..Default::default()
+                },
+                CanvasElementSpec {
+                    id: "mode_pill".into(), kind: "pill".into(), bind: "driving_mode".into(), label: "模式".into(),
+                    visible_when: "gear!=0".into(),
+                    x: 810.0, y: 530.0, w: 172.0, h: 40.0, color: "#E61E2A".into(), z_index: 2,
+                    ..Default::default()
+                },
+            ],
+        }
+    }
+
     pub fn preset_library() -> Vec<Self> {
         vec![
             Self::builtin_hypermi(),
+            Self::custom_canvas_mecha(),
             Self::custom_canvas_horizon(),
             Self::builtin_neon_cyber(),
             Self::builtin_apex_dial(),

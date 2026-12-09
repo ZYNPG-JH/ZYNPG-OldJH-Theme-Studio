@@ -704,36 +704,154 @@ impl Canvas {
             let fy = py as f32 + 0.5;
             for px in x0..x1 {
                 let fx = px as f32 + 0.5;
-                if rad > 0.5 {
+                let mask_cov = if rad > 0.5 {
                     let qx = (fx - cx).abs() - (dw * 0.5 - rad);
                     let qy = (fy - cy).abs() - (dh * 0.5 - rad);
                     let sdf = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
-                    if sdf > 0.5 {
-                        continue;
-                    }
+                    (0.5 - sdf).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if mask_cov <= 0.0 {
+                    continue;
                 }
-                let (u, v) = if is_rot {
+                if is_rot {
                     let lx = fx - cx;
                     let ly = fy - cy;
                     let rx = lx * cos_r + ly * sin_r;
                     let ry = -lx * sin_r + ly * cos_r;
-                    (rx / dw + 0.5, ry / dh + 0.5)
+                    let u = (rx / dw + 0.5) * sw as f32 - 0.5;
+                    let v = (ry / dh + 0.5) * sh as f32 - 0.5;
+                    let u0 = u.floor() as isize;
+                    let v0 = v.floor() as isize;
+                    if u0 < -1 || u0 >= sw as isize || v0 < -1 || v0 >= sh as isize {
+                        continue;
+                    }
+                    let fu = u - u0 as f32;
+                    let fv = v - v0 as f32;
+                    let sample = |sx: isize, sy: isize| -> [u8; 4] {
+                        if sx < 0 || sx >= sw as isize || sy < 0 || sy >= sh as isize {
+                            return [0, 0, 0, 0];
+                        }
+                        let si = (sy as usize * sw + sx as usize) * channels;
+                        match channels {
+                            4 => [src[si], src[si + 1], src[si + 2], src[si + 3]],
+                            3 => [src[si], src[si + 1], src[si + 2], 255],
+                            2 => [src[si], src[si], src[si], src[si + 1]],
+                            _ => [src[si], src[si], src[si], 255],
+                        }
+                    };
+                    let c00 = sample(u0, v0);
+                    let c10 = sample(u0 + 1, v0);
+                    let c01 = sample(u0, v0 + 1);
+                    let c11 = sample(u0 + 1, v0 + 1);
+                    let w00 = (1.0 - fu) * (1.0 - fv);
+                    let w10 = fu * (1.0 - fv);
+                    let w01 = (1.0 - fu) * fv;
+                    let w11 = fu * fv;
+                    let fa = c00[3] as f32 * w00 + c10[3] as f32 * w10 + c01[3] as f32 * w01 + c11[3] as f32 * w11;
+                    let a = (fa * mask_cov).round().clamp(0.0, 255.0) as u8;
+                    if a == 0 {
+                        continue;
+                    }
+                    let a00 = c00[3] as f32 * w00;
+                    let a10 = c10[3] as f32 * w10;
+                    let a01 = c01[3] as f32 * w01;
+                    let a11 = c11[3] as f32 * w11;
+                    let asum = a00 + a10 + a01 + a11;
+                    if asum <= 1e-4 {
+                        continue;
+                    }
+                    let mix_ch = |k: usize| -> u8 {
+                        ((c00[k] as f32 * a00 + c10[k] as f32 * a10 + c01[k] as f32 * a01 + c11[k] as f32 * a11) / asum)
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    self.blend_pixel(px, py, [mix_ch(0), mix_ch(1), mix_ch(2), a]);
                 } else {
-                    ((fx - dx) / dw, (fy - dy) / dh)
-                };
-                if u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0 {
-                    continue;
+                    let u = (fx - dx) / dw;
+                    let v = (fy - dy) / dh;
+                    if u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0 {
+                        continue;
+                    }
+                    let sx = ((u * sw as f32) as usize).min(sw - 1);
+                    let sy = ((v * sh as f32) as usize).min(sh - 1);
+                    let si = (sy * sw + sx) * channels;
+                    let mut col = match channels {
+                        4 => [src[si], src[si + 1], src[si + 2], src[si + 3]],
+                        3 => [src[si], src[si + 1], src[si + 2], 255],
+                        2 => [src[si], src[si], src[si], src[si + 1]],
+                        _ => [src[si], src[si], src[si], 255],
+                    };
+                    col[3] = ((col[3] as f32) * mask_cov).round().clamp(0.0, 255.0) as u8;
+                    self.blend_pixel(px, py, col);
                 }
-                let sx = ((u * sw as f32) as usize).min(sw - 1);
-                let sy = ((v * sh as f32) as usize).min(sh - 1);
-                let si = (sy * sw + sx) * channels;
-                let col = match channels {
-                    4 => [src[si], src[si + 1], src[si + 2], src[si + 3]],
-                    3 => [src[si], src[si + 1], src[si + 2], 255],
-                    2 => [src[si], src[si], src[si], src[si + 1]],
-                    _ => [src[si], src[si], src[si], 255],
-                };
-                self.blend_pixel(px, py, col);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_chamfer_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        chamfer: f32,
+        thickness: f32,
+        fill_col: [u8; 4],
+        border_col: [u8; 4],
+        accent_col: [u8; 4],
+        flip_right: bool,
+    ) {
+        if w <= 2.0 || h <= 2.0 {
+            return;
+        }
+        let hx = w * 0.5;
+        let hy = h * 0.5;
+        let cx = x + hx;
+        let cy = y + hy;
+        let c = chamfer.clamp(4.0, hx.min(hy) * 0.7);
+        let bd_th = (thickness * 0.25 + 1.0).clamp(1.0, 6.0);
+        let half_t = bd_th * 0.5;
+        let x0 = ((x - half_t).floor() as i32 - 1).max(0);
+        let y0 = ((y - half_t).floor() as i32 - 1).max(0);
+        let x1 = ((x + w + half_t).ceil() as i32 + 1).min(self.width as i32);
+        let y1 = ((y + h + half_t).ceil() as i32 + 1).min(self.height as i32);
+
+        for py in y0..y1 {
+            let ay = (py as f32 + 0.5 - cy).abs();
+            for px in x0..x1 {
+                let ax = (px as f32 + 0.5 - cx).abs();
+                let sdf = (ax - hx).max(ay - hy).max(((ax - (hx - c)) + (ay - hy)) * 0.70710678);
+                if fill_col[3] > 0 {
+                    let cov = (0.5 - sdf).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let a = ((fill_col[3] as f32) * cov).round() as u8;
+                        self.blend_pixel(px, py, [fill_col[0], fill_col[1], fill_col[2], a]);
+                    }
+                }
+                if border_col[3] > 0 {
+                    let bcov = (half_t + 0.5 - sdf.abs()).clamp(0.0, 1.0);
+                    if bcov > 0.0 {
+                        let a = ((border_col[3] as f32) * bcov).round() as u8;
+                        self.blend_pixel(px, py, [border_col[0], border_col[1], border_col[2], a]);
+                    }
+                }
+            }
+        }
+        if accent_col[3] > 0 && w >= 48.0 && h >= 48.0 {
+            let lw = (thickness * 0.35).clamp(2.0, 5.0);
+            let leg = (h * 0.26).min(32.0);
+            let bar_h = (h * 0.20).min(24.0);
+            if !flip_right {
+                self.draw_line_aa(x + c, y + 0.5, x + 0.5, y + c, lw, accent_col);
+                self.draw_line_aa(x + 0.5, y + c, x + 0.5, y + leg, lw, accent_col);
+                self.fill_round_rect(x, y + h - bar_h - 10.0, lw, bar_h, lw * 0.5, accent_col);
+            } else {
+                self.draw_line_aa(x + w - c, y + 0.5, x + w - 0.5, y + c, lw, accent_col);
+                self.draw_line_aa(x + w - 0.5, y + c, x + w - 0.5, y + leg, lw, accent_col);
+                self.fill_round_rect(x + w - lw, y + h - bar_h - 10.0, lw, bar_h, lw * 0.5, accent_col);
             }
         }
     }

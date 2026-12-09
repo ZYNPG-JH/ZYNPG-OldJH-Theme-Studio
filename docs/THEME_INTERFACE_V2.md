@@ -138,14 +138,14 @@ AE5i 车机主内存总计约 `80.7 MiB`（可用约 `46 MiB`，无 Swap），�
 | `enabled` | `bool` | `false` | 开启 `day_night_auto` 时，开/关近光灯在日间与夜间配色间原地平滑切换 |
 | `bg_top` / `bg_bottom` / `surface_fill` / `text_primary` / `text_muted` / `accent_cyan` / `wallpaper_dim` | 同 `palette` | 日间高对比值 | 关灯时自动生效，无需切换第二套主题文件 |
 
-### 4.6 `canvas_elements` & `assets/*.png` — Schema v3 自由画布布局（`layout: "custom_canvas"`）
+### 4.6 `canvas_elements` & `assets/*.png` — Schema v3 / v3.1 自由画布布局（`layout: "custom_canvas"`）
 
 当 `layout` 设为 `"custom_canvas"`（`schema_version: 3`，向下兼容 v1/v2）时，主题可脱离内置模板坐标限制，由声明式元素数组 `canvas_elements`（最多 `48` 个）与可选透明 PNG 精灵图 `assets/*.png`（最多 `16` 张、单张 `<= 512 KiB`）自由拼装整屏 `1024×600` 仪表；至少须包含 1 个绑定 `"speed_kmh"` 的元素。
 
 | 键名 | 类型 / 取值范围 | 默认值 | 说明 |
 |---|---|---|---|
 | `id` | `string` | `""` | 元素标识（用于拖拽列表与排错） |
-| `kind` | enum (15) | `"text"` | `rect` \| `line` \| `circle` \| `label` \| `big_number` \| `text` \| `pill` \| `bar` \| `segmented_bar` \| `arc` \| `segmented_arc` \| `needle` \| `telltale` \| `curve` \| `image` |
+| `kind` | enum (18) | `"text"` | `rect` \| `chamfer_rect`（切角机甲卡片+L角饰） \| `line` \| `circle` \| `label` \| `big_number` \| `text` \| `pill` \| `bar`（`min_val < 0 < max_val` 时自动启用双向正/负功率零点分色条） \| `segmented_bar` \| `arc` \| `segmented_arc` \| `dial_ticks`（25 格等动态点亮刻度盘） \| `needle` \| `telltale` \| `curve` \| `glow`（限域径向氛围光晕） \| `image`（双线性旋转 + 圆角 SDF 裁剪） |
 | `bind` | enum (32) | `""` | 空串为静态修饰；否则绑定 19 项数值信号（`speed_kmh`、`power_w`、`soc_pct`、`motor_rpm`、`odo_km`、`range_km`、`front_bar`、`rear_bar`、`clock`、`gear`、`driving_mode` 等）或 13 项布尔指示灯（`lamp_turn_left`/`right`、`lamp_low_beam`/`high_beam`、`lamp_ready`、`lamp_side_stand`、`lamp_charging`、`lamp_abs_fault`、`lamp_fault`、`lamp_low_batt`、`lamp_cruise`、`lamp_ble_key`、`auto_hold`） |
 | `visible_when` | expr | `""` | 条件显隐表达式：支持 `<bind>`、`!<bind>`、`==`、`!=`、`>=`、`<=`、`>`、`<`（如 `gear!=0`、`!lamp_fault`） |
 | `asset` | path | `""` | 当 `kind == "image"` 时必填 `assets/<safe>.png`；若同时设置 `bind` 与非零 `sweep_angle` 则按信号角度旋转，若 `sweep_angle == 0` 则按比例横向裁剪 |
