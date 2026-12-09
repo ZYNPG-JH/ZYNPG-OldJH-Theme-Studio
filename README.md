@@ -27,6 +27,7 @@ Open-source **Theme Studio**, **Schema v2/v3 (`custom_canvas`) Specification**, 
 - **所见即所得桌面工坊 + CLI (`ztheme-studio`)**：Rust (`egui` / `eframe`) 「自由画布 v3」页签支持画布直接点选、拖拽移动（1/4/8/16px 网格吸附）、右下角手柄缩放、PNG 素材导入与一键下发/导出，内置 `validate`、`render-all`、`pack-all`、`export-schema`、`push-theme`、`sim-telemetry`、`preview-boot`、`reset-theme` 全套命令。
 - **8 套开箱即用预设主题**：`hypermi`、`canvas_horizon`（v3 自由画布模板）、`neon_cyber`、`apex_dial`、`warp_hud`、`daylight_clean`、`minimal_pure`、`track_pro_custom`。
 - **Android 手机端推包客户端 (`android_theme_pusher`)**：零 Gradle 轻量级 Java 工程，支持 Wi-Fi SoftAP 直连 `:10950` 推送 `.ztheme`。
+- **实验性原生 C 插件原型 (`plugins/ggbond_c/`, PR #1)**：零堆分配纯 C99 `layout.so` 原型（`minidash_plugin_abi.h` + `theme_ggbond.c`），面向桌面 `ctypes` 预览与原生插件 ABI 探索；与当前生产可用的 **Schema v3 `custom_canvas` 声明式安全引擎** 区分，车机固件 `dlopen` 宿主及签名/开发者准入校验尚待后续版本完善。
 
 ---
 
@@ -82,6 +83,7 @@ ZYNPG-OldJH-Theme-Studio/
 │   └── schema_v3_canvas_reference.json # 参考 schema_v3 custom_canvas 模板
 ├── presets/                      # 8 套预设 .ztheme 包（含 canvas_horizon.ztheme）
 ├── previews/                     # 预设布局、二级界面与开机动画蒙太奇预览 PNG
+├── plugins/ggbond_c/             # [实验性原型] 零堆分配 C99 原生 .so 布局插件示例
 └── LICENSE                       # MIT License
 ```
 
