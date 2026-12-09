@@ -14,7 +14,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 
-MINIDASH_PLUGIN_ABI_VERSION = 0x00010001
+MINIDASH_PLUGIN_ABI_VERSION = 0x00020001
+MINIDASH_MAX_DIRTY_RECTS = 16
 
 MD_ALIGN_LEFT = 0
 MD_ALIGN_CENTER = 1
@@ -40,6 +41,15 @@ MD_FLAG_HDG_VALID = 1 << 12
 MD_FLAG_RTC_VALID = 1 << 13
 MD_FLAG_POWER_VALID = 1 << 14
 MD_FLAG_SHOW_TIRE = 1 << 15
+
+
+class MiniDashRect(ct.Structure):
+    _fields_ = [
+        ("x", ct.c_int16),
+        ("y", ct.c_int16),
+        ("w", ct.c_int16),
+        ("h", ct.c_int16),
+    ]
 
 
 class MiniDashTelemetry(ct.Structure):
@@ -114,6 +124,7 @@ FN_DRAW_TEXT = ct.CFUNCTYPE(
 FN_MEASURE_TEXT = ct.CFUNCTYPE(ct.c_float, ct.c_void_p, ct.c_float, ct.c_uint8, ct.c_char_p)
 FN_FIND_SPRITE = ct.CFUNCTYPE(ct.c_int32, ct.c_void_p, ct.c_char_p)
 FN_DRAW_SPRITE_CIRCLE = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_int32, ct.c_float, ct.c_float, ct.c_float)
+FN_RESTORE_STATIC_RECT = ct.CFUNCTYPE(None, ct.c_void_p, ct.c_int16, ct.c_int16, ct.c_int16, ct.c_int16)
 
 
 class MiniDashHostApi(ct.Structure):
@@ -133,12 +144,22 @@ class MiniDashHostApi(ct.Structure):
         ("measure_text_w", FN_MEASURE_TEXT),
         ("find_sprite", FN_FIND_SPRITE),
         ("draw_sprite_circle", FN_DRAW_SPRITE_CIRCLE),
+        ("restore_static_rect", FN_RESTORE_STATIC_RECT),
     ]
 
 
 FN_ON_INIT = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, ct.c_void_p, ct.POINTER(MiniDashHostApi))
 FN_ON_RENDER = ct.CFUNCTYPE(
     None, ct.c_void_p, ct.c_void_p, ct.POINTER(MiniDashHostApi), ct.POINTER(MiniDashTelemetry)
+)
+FN_ON_RENDER_DYNAMIC = ct.CFUNCTYPE(
+    ct.c_int,
+    ct.c_void_p,
+    ct.c_void_p,
+    ct.POINTER(MiniDashHostApi),
+    ct.POINTER(MiniDashTelemetry),
+    ct.POINTER(MiniDashRect),
+    ct.c_int,
 )
 
 
@@ -149,6 +170,8 @@ class MiniDashThemePlugin(ct.Structure):
         ("name", ct.c_char_p),
         ("state_size", ct.c_uint32),
         ("on_init", FN_ON_INIT),
+        ("on_render_static", FN_ON_RENDER),
+        ("on_render_dynamic", FN_ON_RENDER_DYNAMIC),
         ("on_render", FN_ON_RENDER),
     ]
 
@@ -193,6 +216,7 @@ class PillowHost:
         self.h = height
         # RGB base + RGBA ImageDraw ensures Pillow performs real alpha compositing
         self.img = Image.new("RGB", (width * self.ss, height * self.ss), (0, 0, 0))
+        self.static_img: Image.Image | None = None
         self.draw = ImageDraw.Draw(self.img, "RGBA")
         self.font_reg = find_font_path(False)
         self.font_bold = find_font_path(True) or self.font_reg
@@ -394,6 +418,19 @@ class PillowHost:
             self.img.paste(resized, (x0, y0), resized)
             self.draw = ImageDraw.Draw(self.img, "RGBA")
 
+        def restore_static_rect(_ctx, x, y, w, h):
+            if self.static_img is None or w <= 0 or h <= 0:
+                return
+            box = (
+                max(0, x * ss),
+                max(0, y * ss),
+                min(self.w * ss, (x + w) * ss),
+                min(self.h * ss, (y + h) * ss),
+            )
+            if box[2] > box[0] and box[3] > box[1]:
+                self.img.paste(self.static_img.crop(box), (box[0], box[1]))
+                self.draw = ImageDraw.Draw(self.img, "RGBA")
+
         cbs = [
             FN_CLEAR_GRAD_V3(clear_grad_v3),
             FN_FILL_GRAD_H(fill_grad_h),
@@ -409,6 +446,7 @@ class PillowHost:
             FN_MEASURE_TEXT(measure_text_w),
             FN_FIND_SPRITE(find_sprite),
             FN_DRAW_SPRITE_CIRCLE(draw_sprite_circle),
+            FN_RESTORE_STATIC_RECT(restore_static_rect),
         ]
         api = MiniDashHostApi(ct.sizeof(MiniDashHostApi), *cbs)
         return api, cbs
@@ -502,9 +540,18 @@ def main() -> int:
         )
         t.callsign = b"GG BOND \xc2\xb7 FIVE ELEMENTS"
 
-        plugin.on_render(state_buf, None, ct.byref(api), ct.byref(t))
+        # Exercise static layer caching + two dynamic passes (initial + incremental dirty rects)
+        plugin.on_render_static(state_buf, None, ct.byref(api), ct.byref(t))
+        host.static_img = host.img.copy()
+
+        dirty = (MiniDashRect * MINIDASH_MAX_DIRTY_RECTS)()
+        n1 = plugin.on_render_dynamic(state_buf, None, ct.byref(api), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
+        t.now_ms += 16
+        t.speed_kmh = 58.2
+        t.power_w = 1920
+        n2 = plugin.on_render_dynamic(state_buf, None, ct.byref(api), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
         host.save(args.out)
-        print(f"[OK] Rendered {plugin.id.decode()} -> {args.out}")
+        print(f"[OK] Rendered {plugin.id.decode()} (ABI v2: init_dirty={n1}, inc_dirty={n2}) -> {args.out}")
     return 0
 
 
