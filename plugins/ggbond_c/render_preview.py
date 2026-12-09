@@ -468,12 +468,139 @@ def compile_plugin(src: Path, tmp_dir: Path) -> Path:
     return out
 
 
+def make_base_telemetry() -> MiniDashTelemetry:
+    t = MiniDashTelemetry()
+    t.now_ms = 2400
+    t.dt_ms = 16
+    t.screen_w = 1024
+    t.screen_h = 600
+    t.speed_kmh = 58.0
+    t.max_speed_kmh = 64.0
+    t.avg_speed_kmh = 36.0
+    t.scale_max_kmh = 100.0
+    t.soc_pct = 84
+    t.power_w = 1900
+    t.peak_power_w = 3200
+    t.batt_voltage_v = 79.4
+    t.batt_current_a = 23.9
+    t.batt_temp_c = 32.0
+    t.batt_vdiff_v = 0.014
+    t.motor_temp_c = 48
+    t.odo_km = 1286.0
+    t.trip_km = 12.6
+    t.trip_duration_sec = 1260
+    t.range_km = 60.0
+    t.front_bar = 2.4
+    t.front_temp_c = 27
+    t.rear_bar = 2.6
+    t.rear_temp_c = 31
+    t.heading_deg = 128
+    t.phone_batt_pct = 86
+    t.gear = 1
+    t.driving_mode = 1
+    t.clock_hour = 11
+    t.clock_min = 19
+    t.date_month = 12
+    t.date_day = 7
+    t.weekday = 1
+    t.flags = (
+        MD_FLAG_BLE_CONNECTED
+        | MD_FLAG_SOC_VALID
+        | MD_FLAG_RANGE_VALID
+        | MD_FLAG_TPMS_F_VALID
+        | MD_FLAG_TPMS_R_VALID
+        | MD_FLAG_PHONE_VALID
+        | MD_FLAG_HDG_VALID
+        | MD_FLAG_RTC_VALID
+        | MD_FLAG_POWER_VALID
+        | MD_FLAG_SHOW_TIRE
+    )
+    t.callsign = b"GG BOND \xc2\xb7 FIVE ELEMENTS"
+    return t
+
+
+def verify_incremental_equivalence(plugin: MiniDashThemePlugin, hero_path: Path | None) -> None:
+    """Assert 0 pixel diffs between full-frame on_render() and incremental on_render_static()+on_render_dynamic()."""
+    # 1. Verify ABI defensive guard in on_init()
+    bad_api = MiniDashHostApi()
+    bad_api.struct_size = 4
+    tmp_state = ct.create_string_buffer(plugin.state_size)
+    if plugin.on_init(tmp_state, None, ct.byref(bad_api)) == 0:
+        raise AssertionError("on_init must reject truncated/NULL MiniDashHostApi")
+
+    host_inc = PillowHost(1024, 600, hero_path)
+    api_inc, _refs_inc = host_inc.build_api()
+    state_inc = ct.create_string_buffer(plugin.state_size)
+    if plugin.on_init(state_inc, None, ct.byref(api_inc)) != 0:
+        raise AssertionError("on_init failed on valid host_inc")
+
+    host_full = PillowHost(1024, 600, hero_path)
+    api_full, _refs_full = host_full.build_api()
+    state_full = ct.create_string_buffer(plugin.state_size)
+    if plugin.on_init(state_full, None, ct.byref(api_full)) != 0:
+        raise AssertionError("on_init failed on valid host_full")
+
+    # Multi-frame stress scenarios: boost redline -> 0 stop -> regen + SOC 36% -> SOC 34% amber -> low SOC 18% cruise -> fault + lean
+    scenarios = [
+        ("boost_95",      dict(speed_kmh=95.0, power_w=4200, soc_pct=84, gear=1, driving_mode=1)),
+        ("stop_0",        dict(speed_kmh=0.0,  power_w=0,    soc_pct=84, gear=0, driving_mode=0)),
+        ("regen_82_s36",  dict(speed_kmh=82.0, power_w=-950, soc_pct=36, gear=1, driving_mode=1)),
+        ("regen_82_s34",  dict(speed_kmh=82.0, power_w=-950, soc_pct=34, gear=1, driving_mode=1)),
+        ("low18_cruise",  dict(speed_kmh=18.0, power_w=600,  soc_pct=18, gear=1, driving_mode=0, extra_flags=MD_FLAG_CRUISE)),
+        ("fault_no_tpms", dict(speed_kmh=0.0,  power_w=0,    soc_pct=18, gear=0, driving_mode=0, extra_flags=MD_FLAG_FAULT, drop_flags=MD_FLAG_SHOW_TIRE)),
+    ]
+
+    t = make_base_telemetry()
+    base_flags = t.flags
+    dirty = (MiniDashRect * MINIDASH_MAX_DIRTY_RECTS)()
+
+    plugin.on_render_static(state_inc, None, ct.byref(api_inc), ct.byref(t))
+    host_inc.static_img = host_inc.img.copy()
+
+    for idx, (label, cfg) in enumerate(scenarios):
+        t.now_ms += 160
+        t.dt_ms = 160
+        t.speed_kmh = cfg["speed_kmh"]
+        t.power_w = cfg["power_w"]
+        t.soc_pct = cfg["soc_pct"]
+        t.gear = cfg["gear"]
+        t.driving_mode = cfg["driving_mode"]
+        t.flags = (base_flags | cfg.get("extra_flags", 0)) & ~cfg.get("drop_flags", 0)
+
+        n_dirty = plugin.on_render_dynamic(state_inc, None, ct.byref(api_inc), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
+        if n_dirty < 0:
+            raise AssertionError(f"on_render_dynamic returned error {n_dirty} on {label}")
+        plugin.on_render(state_full, None, ct.byref(api_full), ct.byref(t))
+
+        b_inc = host_inc.img.tobytes()
+        b_full = host_full.img.tobytes()
+        if b_inc != b_full:
+            w_ss = host_inc.w * host_inc.ss
+            diff_px = 0
+            first_xy = None
+            for p_off in range(0, len(b_inc), 3):
+                if b_inc[p_off : p_off + 3] != b_full[p_off : p_off + 3]:
+                    diff_px += 1
+                    if first_xy is None:
+                        p_idx = p_off // 3
+                        first_xy = ((p_idx % w_ss) / host_inc.ss, (p_idx // w_ss) / host_inc.ss)
+            raise AssertionError(
+                f"Frame #{idx} ({label}) incremental vs full mismatch: {diff_px} pixels differ (first at {first_xy})"
+            )
+        print(f"[PASS] Frame #{idx} ({label:<14}): dirty={n_dirty}, 0 pixel diffs")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compile & render 1024x600 preview from theme_ggbond.c")
     ap.add_argument("--src", type=Path, default=Path(__file__).resolve().parent / "theme_ggbond.c")
     ap.add_argument("--lib", type=Path, default=None, help="Prebuilt .so/.dll path (skip gcc if given)")
     ap.add_argument("--hero", type=Path, default=None, help="Optional hero.png for center medal")
     ap.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "preview.png")
+    ap.add_argument(
+        "--verify-incremental",
+        action="store_true",
+        help="Run multi-frame full vs incremental 0-diffs equivalence test",
+    )
     args = ap.parse_args()
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -490,55 +617,10 @@ def main() -> int:
         host = PillowHost(1024, 600, args.hero)
         api, _keep_refs = host.build_api()
         state_buf = ct.create_string_buffer(plugin.state_size)
-        plugin.on_init(state_buf, None, ct.byref(api))
+        if plugin.on_init(state_buf, None, ct.byref(api)) != 0:
+            raise RuntimeError("on_init failed")
 
-        t = MiniDashTelemetry()
-        t.now_ms = 2400
-        t.dt_ms = 16
-        t.screen_w = 1024
-        t.screen_h = 600
-        t.speed_kmh = 58.0
-        t.max_speed_kmh = 64.0
-        t.avg_speed_kmh = 36.0
-        t.scale_max_kmh = 100.0
-        t.soc_pct = 84
-        t.power_w = 1900
-        t.peak_power_w = 3200
-        t.batt_voltage_v = 79.4
-        t.batt_current_a = 23.9
-        t.batt_temp_c = 32.0
-        t.batt_vdiff_v = 0.014
-        t.motor_temp_c = 48
-        t.odo_km = 1286.0
-        t.trip_km = 12.6
-        t.trip_duration_sec = 1260
-        t.range_km = 60.0
-        t.front_bar = 2.4
-        t.front_temp_c = 27
-        t.rear_bar = 2.6
-        t.rear_temp_c = 31
-        t.heading_deg = 128
-        t.phone_batt_pct = 86
-        t.gear = 1
-        t.driving_mode = 1
-        t.clock_hour = 11
-        t.clock_min = 19
-        t.date_month = 12
-        t.date_day = 7
-        t.weekday = 1
-        t.flags = (
-            MD_FLAG_BLE_CONNECTED
-            | MD_FLAG_SOC_VALID
-            | MD_FLAG_RANGE_VALID
-            | MD_FLAG_TPMS_F_VALID
-            | MD_FLAG_TPMS_R_VALID
-            | MD_FLAG_PHONE_VALID
-            | MD_FLAG_HDG_VALID
-            | MD_FLAG_RTC_VALID
-            | MD_FLAG_POWER_VALID
-            | MD_FLAG_SHOW_TIRE
-        )
-        t.callsign = b"GG BOND \xc2\xb7 FIVE ELEMENTS"
+        t = make_base_telemetry()
 
         # Exercise static layer caching + two dynamic passes (initial + incremental dirty rects)
         plugin.on_render_static(state_buf, None, ct.byref(api), ct.byref(t))
@@ -552,6 +634,9 @@ def main() -> int:
         n2 = plugin.on_render_dynamic(state_buf, None, ct.byref(api), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
         host.save(args.out)
         print(f"[OK] Rendered {plugin.id.decode()} (ABI v2: init_dirty={n1}, inc_dirty={n2}) -> {args.out}")
+
+        if args.verify_incremental:
+            verify_incremental_equivalence(plugin, args.hero)
     return 0
 
 

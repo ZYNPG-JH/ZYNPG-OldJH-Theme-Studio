@@ -681,6 +681,19 @@ int main(int argc, char **argv) {
     };
 
     void *state_buf = calloc(1u, plugin->state_size ? plugin->state_size : 1u);
+    if (plugin->on_init(state_buf, &ctx, &api) != 0) {
+        fprintf(stderr, "on_init failed\n");
+        return 1;
+    }
+
+    /* Verify on_init rejects invalid ABI struct_size / NULL pointers */
+    MiniDashHostApi bad_api;
+    memset(&bad_api, 0, sizeof(bad_api));
+    bad_api.struct_size = 4u;
+    if (plugin->on_init(state_buf, &ctx, &bad_api) == 0) {
+        fprintf(stderr, "[ERR] on_init failed to reject malformed HostApi\n");
+        return 1;
+    }
     plugin->on_init(state_buf, &ctx, &api);
 
     MiniDashTelemetry t;
@@ -722,6 +735,74 @@ int main(int argc, char **argv) {
               MD_FLAG_TPMS_F_VALID  | MD_FLAG_TPMS_R_VALID | MD_FLAG_PHONE_VALID |
               MD_FLAG_HDG_VALID     | MD_FLAG_RTC_VALID | MD_FLAG_POWER_VALID |
               MD_FLAG_SHOW_TIRE;
+
+    /* Multi-frame full vs incremental pixel-exact 0-diffs audit */
+    {
+        const size_t fb_bytes = (size_t)CANVAS_W * CANVAS_H * 4u;
+        uint8_t *inc_fb  = (uint8_t *)calloc(fb_bytes, 1u);
+        uint8_t *full_fb = (uint8_t *)calloc(fb_bytes, 1u);
+        void *st_inc  = calloc(1u, plugin->state_size ? plugin->state_size : 1u);
+        void *st_full = calloc(1u, plugin->state_size ? plugin->state_size : 1u);
+        plugin->on_init(st_inc,  &ctx, &api);
+        plugin->on_init(st_full, &ctx, &api);
+
+        struct { const char *name; float spd; int32_t pwr; int32_t soc; uint8_t gear; uint8_t mode; uint32_t add_f; uint32_t del_f; } seq[] = {
+            { "boost_95",     95.0f,  4200, 84, 1, 1, 0,              0 },
+            { "stop_0",        0.0f,     0, 84, 0, 0, 0,              0 },
+            { "regen_82_s36", 82.0f,  -950, 36, 1, 1, 0,              0 },
+            { "regen_82_s34", 82.0f,  -950, 34, 1, 1, 0,              0 },
+            { "low18_cruise", 18.0f,   600, 18, 1, 0, MD_FLAG_CRUISE, 0 },
+            { "fault_lean",    0.0f,     0, 18, 0, 0, MD_FLAG_FAULT,  MD_FLAG_SHOW_TIRE }
+        };
+        MiniDashTelemetry mt = t;
+        uint32_t base_f = t.flags;
+
+        uint8_t *saved_fb = ctx.rgba;
+        ctx.rgba = ctx.static_rgba;
+        plugin->on_render_static(st_inc, &ctx, &api, &mt);
+        memcpy(inc_fb, ctx.static_rgba, fb_bytes);
+
+        int n_seq = (int)(sizeof(seq) / sizeof(seq[0]));
+        for (int i = 0; i < n_seq; ++i) {
+            mt.now_ms      += 160;
+            mt.dt_ms        = 160;
+            mt.speed_kmh    = seq[i].spd;
+            mt.power_w      = seq[i].pwr;
+            mt.soc_pct      = seq[i].soc;
+            mt.gear         = seq[i].gear;
+            mt.driving_mode = seq[i].mode;
+            mt.flags        = (base_f | seq[i].add_f) & ~seq[i].del_f;
+
+            MiniDashRect dr[MINIDASH_MAX_DIRTY_RECTS];
+            ctx.rgba = inc_fb;
+            int nd = plugin->on_render_dynamic(st_inc, &ctx, &api, &mt, dr, MINIDASH_MAX_DIRTY_RECTS);
+
+            ctx.rgba = full_fb;
+            plugin->on_render(st_full, &ctx, &api, &mt);
+
+            int diff_px = 0;
+            int first_x = -1, first_y = -1;
+            for (int py = 0; py < CANVAS_H; ++py) {
+                for (int px = 0; px < CANVAS_W; ++px) {
+                    size_t off = ((size_t)py * CANVAS_W + (size_t)px) * 4u;
+                    if (memcmp(inc_fb + off, full_fb + off, 4u) != 0) {
+                        if (diff_px == 0) { first_x = px; first_y = py; }
+                        diff_px++;
+                    }
+                }
+            }
+            if (diff_px != 0) {
+                fprintf(stderr, "[FAIL] C audit frame #%d (%s): %d pixel diffs (first at %d,%d)\n",
+                        i, seq[i].name, diff_px, first_x, first_y);
+                return 1;
+            }
+            printf("[PASS] C audit frame #%d (%-12s): dirty=%d, 0 pixel diffs\n", i, seq[i].name, nd);
+        }
+
+        ctx.rgba = saved_fb;
+        free(st_inc); free(st_full);
+        free(inc_fb); free(full_fb);
+    }
 
     LARGE_INTEGER freq, t0, t1, t2, t3;
     QueryPerformanceFrequency(&freq);

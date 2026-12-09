@@ -51,7 +51,8 @@ jobs:
             plugins/ggbond_c/theme_ggbond.c -lm -o /tmp/layout_ggbond_x64.so
           python3 plugins/ggbond_c/render_preview.py \
             --lib /tmp/layout_ggbond_x64.so \
-            --out /tmp/ggbond_preview_ci.png
+            --out /tmp/ggbond_preview_ci.png \
+            --verify-incremental
           test -s /tmp/ggbond_preview_ci.png
 
           python3 - <<'PY'

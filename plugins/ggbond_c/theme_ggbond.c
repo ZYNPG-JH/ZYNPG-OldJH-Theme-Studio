@@ -66,8 +66,17 @@ static float minf(float a, float b) { return a < b ? a : b; }
 static float maxf(float a, float b) { return a > b ? a : b; }
 
 static float dampf(float cur, float target, float lambda, float dt) {
+    if (fabsf(target - cur) < 1e-3f) return target;
     float k = 1.0f - expf(-lambda * clampf(dt, 0.0f, 0.25f));
-    return cur + (target - cur) * k;
+    float next = cur + (target - cur) * k;
+    return fabsf(target - next) < 1e-3f ? target : next;
+}
+
+static uint32_t float_bits(float v) {
+    uint32_t u = 0;
+    if (v == 0.0f) v = 0.0f; /* normalize -0.0f */
+    memcpy(&u, &v, sizeof(u));
+    return u;
 }
 
 static uint32_t fnv1a_step(uint32_t h, uint32_t v) {
@@ -376,7 +385,48 @@ static void format_duration_text(char *buf, size_t cap, int32_t sec) {
     }
 }
 
+static void draw_hero_medal(const GGBondState *st, MiniDashHostCtx *ctx,
+                            const MiniDashHostApi *api, const GGBondLayout *L,
+                            uint32_t hero_red, uint32_t gold) {
+    float medal_r = 35.0f * L->d_scale;
+    float medal_y = minf(L->body_bot - medal_r - 4.0f * L->sy, L->cy + 132.0f * L->d_scale);
+    uint32_t whisker_col = md_with_alpha(gold, 115);
+    api->draw_line(ctx, L->cx - medal_r - 24.0f * L->d_scale, medal_y,
+                   L->cx - medal_r - 7.0f * L->d_scale, medal_y, 1.5f * L->d_scale, whisker_col);
+    api->draw_line(ctx, L->cx + medal_r + 7.0f * L->d_scale, medal_y,
+                   L->cx + medal_r + 24.0f * L->d_scale, medal_y, 1.5f * L->d_scale, whisker_col);
+    api->fill_circle(ctx, L->cx, medal_y, medal_r + 4.0f * L->d_scale, md_argb(255, 21, 25, 36));
+    api->stroke_circle(ctx, L->cx, medal_y, medal_r + 4.0f * L->d_scale, 2.2f * L->d_scale, hero_red);
+    api->stroke_circle(ctx, L->cx, medal_y, medal_r + 1.5f * L->d_scale, 1.4f * L->d_scale, gold);
+    if (st->hero_sprite_id >= 0 && api->draw_sprite_circle) {
+        api->draw_sprite_circle(ctx, st->hero_sprite_id, L->cx, medal_y, medal_r);
+    } else {
+        draw_solid_star(ctx, api, L->cx, medal_y, medal_r * 0.62f, medal_r * 0.28f, gold, hero_red, 1.8f * L->d_scale);
+    }
+}
+
+static int validate_host_api(const MiniDashHostApi *api) {
+    if (!api || api->struct_size < (uint32_t)sizeof(MiniDashHostApi)) {
+        return 0;
+    }
+    return api->clear_grad_v3 != NULL
+        && api->fill_grad_h != NULL
+        && api->fill_round_rect != NULL
+        && api->stroke_round_rect != NULL
+        && api->fill_circle != NULL
+        && api->stroke_circle != NULL
+        && api->draw_line != NULL
+        && api->draw_arc != NULL
+        && api->fill_triangle != NULL
+        && api->draw_radial_glow != NULL
+        && api->draw_text != NULL
+        && api->measure_text_w != NULL;
+}
+
 static int ggbond_init(void *state_ptr, MiniDashHostCtx *ctx, const MiniDashHostApi *api) {
+    if (!state_ptr || !validate_host_api(api)) {
+        return -1;
+    }
     GGBondState *st = (GGBondState *)state_ptr;
     memset(st, 0, sizeof(*st));
     st->need_full = 1;
@@ -391,6 +441,7 @@ static int ggbond_init(void *state_ptr, MiniDashHostCtx *ctx, const MiniDashHost
  */
 static void ggbond_render_static(void *state_ptr, MiniDashHostCtx *ctx,
                                  const MiniDashHostApi *api, const MiniDashTelemetry *t) {
+    if (!state_ptr || !t || !validate_host_api(api)) return;
     GGBondState *st = (GGBondState *)state_ptr;
     GGBondLayout L;
     compute_layout(t, &L);
@@ -413,7 +464,7 @@ static void ggbond_render_static(void *state_ptr, MiniDashHostCtx *ctx,
     api->draw_line(ctx, L.edge_l, L.top_line_y, L.edge_l + 48.0f * L.u, L.top_line_y, maxf(2.0f, 2.0f * L.u), hero_red);
     api->draw_line(ctx, L.edge_r - 48.0f * L.u, L.top_line_y, L.edge_r, L.top_line_y, maxf(2.0f, 2.0f * L.u), gold);
 
-    /* 3. 中央五灵锁静态表盘基座、外装甲槽与底部胸章 */
+    /* 3. 中央五灵锁静态表盘基座、外装甲槽与红线基轨（动态弧、背光、冠冕与胸章归入 Zone 1 闭合重绘） */
     const float start_deg = 135.0f;
     const float sweep_deg = 270.0f;
     float arc_w = 15.0f * L.d_scale;
@@ -438,26 +489,6 @@ static void ggbond_render_static(void *state_ptr, MiniDashHostCtx *ctx,
     api->draw_arc(ctx, L.cx, L.cy, L.dial_r, arc_w, start_deg, sweep_deg, md_argb(26, 255, 255, 255), 1);
     api->draw_arc(ctx, L.cx, L.cy, L.dial_r, arc_w, start_deg + sweep_deg * 0.78f, sweep_deg * 0.22f,
                   md_with_alpha(hero_red, 61), 0);
-    api->draw_text(ctx, L.cx, L.cy + 38.0f * L.d_scale, 14.0f * L.d_scale,
-                   MD_FONT_BOLD, MD_ALIGN_CENTER, 1, md_argb(133, 255, 255, 255), "km/h");
-    draw_ggbond_crown(ctx, api, L.cx, L.cy - L.dial_r - 15.0f * L.d_scale, L.d_scale, hero_red, gold);
-
-    /* 底部 90° 缺口：五灵锁猪猪侠胸章（全程静止，仅渲染一次） */
-    float medal_r = 35.0f * L.d_scale;
-    float medal_y = minf(L.body_bot - medal_r - 4.0f * L.sy, L.cy + 132.0f * L.d_scale);
-    uint32_t whisker_col = md_with_alpha(gold, 115);
-    api->draw_line(ctx, L.cx - medal_r - 24.0f * L.d_scale, medal_y,
-                   L.cx - medal_r - 7.0f * L.d_scale, medal_y, 1.5f * L.d_scale, whisker_col);
-    api->draw_line(ctx, L.cx + medal_r + 7.0f * L.d_scale, medal_y,
-                   L.cx + medal_r + 24.0f * L.d_scale, medal_y, 1.5f * L.d_scale, whisker_col);
-    api->fill_circle(ctx, L.cx, medal_y, medal_r + 4.0f * L.d_scale, md_argb(255, 21, 25, 36));
-    api->stroke_circle(ctx, L.cx, medal_y, medal_r + 4.0f * L.d_scale, 2.2f * L.d_scale, hero_red);
-    api->stroke_circle(ctx, L.cx, medal_y, medal_r + 1.5f * L.d_scale, 1.4f * L.d_scale, gold);
-    if (st->hero_sprite_id >= 0 && api->draw_sprite_circle) {
-        api->draw_sprite_circle(ctx, st->hero_sprite_id, L.cx, medal_y, medal_r);
-    } else {
-        draw_solid_star(ctx, api, L.cx, medal_y, medal_r * 0.62f, medal_r * 0.28f, gold, hero_red, 1.8f * L.d_scale);
-    }
 
     /* 4. 四张切角机甲卡片静态壳体、分割线与静态标签 */
     draw_mecha_shell(ctx, api, L.left_x, L.b_card_y, L.left_w, L.top_card_h, panel_bg, panel_bd, 1, L.u);
@@ -506,6 +537,7 @@ static void maybe_restore(const GGBondState *st, MiniDashHostCtx *ctx,
 static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
                                  const MiniDashHostApi *api, const MiniDashTelemetry *t,
                                  MiniDashRect *dirty_out, int max_dirty) {
+    if (!state_ptr || !t || !validate_host_api(api)) return -1;
     GGBondState *st = (GGBondState *)state_ptr;
     GGBondLayout L;
     compute_layout(t, &L);
@@ -611,24 +643,36 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
 
     /* ---------------- Zone 1: 中央 270° 主表盘动态区 ---------------- */
     uint32_t k_dial = 2166136261u;
-    k_dial = fnv1a_step(k_dial, (uint32_t)(int)floorf(st->smooth_speed * 5.0f + 0.5f));
-    k_dial = fnv1a_step(k_dial, (uint32_t)(int)floorf(st->smooth_power / 25.0f + 0.5f));
-    k_dial = fnv1a_step(k_dial, (uint32_t)(int)floorf(st->smooth_soc * 2.0f + 0.5f));
+    k_dial = fnv1a_step(k_dial, float_bits(st->smooth_speed));
+    k_dial = fnv1a_step(k_dial, float_bits(st->smooth_power));
+    k_dial = fnv1a_step(k_dial, float_bits(st->smooth_soc));
+    k_dial = fnv1a_step(k_dial, float_bits(scale_max));
+    k_dial = fnv1a_step(k_dial, hero_red);
+    k_dial = fnv1a_step(k_dial, gold);
     k_dial = fnv1a_step(k_dial, ((uint32_t)t->gear << 16) | ((uint32_t)t->driving_mode << 8)
-                                | (uint32_t)((is_fault << 4) | (is_cruise << 3) | (is_boost << 2) | (is_regen << 1) | is_low));
+                                | (uint32_t)((has_soc << 7) | (is_warn << 6) | (has_power << 5)
+                                             | (is_fault << 4) | (is_cruise << 3)
+                                             | (is_boost << 2) | (is_regen << 1) | is_low));
 
     if (force || k_dial != st->key_dial) {
-        /* 精确包围盒：横向包住左右外护弧，纵向从头盔冠冕顶到档位胶囊底（不触碰静态底部胸章） */
-        float dial_half_w = L.dial_r + 28.0f * L.d_scale;
-        float dial_top    = L.cy - L.dial_r - 28.0f * L.d_scale;
+        /*
+         * 闭合包围盒：
+         * - 横向覆盖左右外护弧 + AA 边沿
+         * - 顶部覆盖 12 点钟头盔冠冕
+         * - 底部完整覆盖内圈背光、主弧辉光、0/100 刻度与底部五灵锁胸章，确保零越界与零残影
+         */
+        float dial_half_w = L.dial_r + 29.0f * L.d_scale + 2.0f;
+        float dial_top    = maxf(L.top_line_y + 2.0f, L.cy - L.dial_r - 29.0f * L.d_scale - 2.0f);
         float medal_r     = 35.0f * L.d_scale;
         float medal_y     = minf(L.body_bot - medal_r - 4.0f * L.sy, L.cy + 132.0f * L.d_scale);
-        float dial_bot    = minf(medal_y - medal_r - 5.5f * L.d_scale, L.cy + L.dial_r + 16.0f * L.d_scale);
+        float dial_bot    = minf(L.bot_y - 2.0f,
+                                 maxf(L.cy + L.dial_r + 24.0f * L.d_scale,
+                                      medal_y + medal_r + 8.0f * L.d_scale));
         MiniDashRect rc   = make_clamped_rect(L.cx - dial_half_w, dial_top,
                                               dial_half_w * 2.0f, dial_bot - dial_top, L.W, L.H);
         maybe_restore(st, ctx, api, rc);
 
-        /* 表盘内圈状态背光（半径收敛在表盘内，脏区恢复零接缝） */
+        /* 表盘内圈状态背光（完全收敛于 Zone 1 包围盒内，且绘制在底部胸章之下） */
         uint32_t inner_glow = is_low
             ? md_argb(46, 255, 59, 48)
             : (is_regen ? md_argb(38, 41, 182, 246)
@@ -697,7 +741,7 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
             }
         }
 
-        /* 中央巨幅车速 */
+        /* 中央巨幅车速 + km/h */
         int speed_int = (int)floorf(st->smooth_speed + 0.5f);
         float speed_px = floorf(122.0f * L.d_scale + 0.5f);
         snprintf(buf, sizeof(buf), "%d", speed_int);
@@ -707,6 +751,8 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         }
         api->draw_text(ctx, L.cx, L.cy - 20.0f * L.d_scale, speed_px,
                        MD_FONT_HEAVY, MD_ALIGN_CENTER, 1, white, buf);
+        api->draw_text(ctx, L.cx, L.cy + 38.0f * L.d_scale, 14.0f * L.d_scale,
+                       MD_FONT_BOLD, MD_ALIGN_CENTER, 1, md_argb(133, 255, 255, 255), "km/h");
 
         /* 档位 / 巡航 / 故障胶囊 */
         const char *gear_ch = (t->gear == 1) ? "D" : ((t->gear == 2) ? "R" : "P");
@@ -739,17 +785,23 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
                            MD_FONT_HEAVY, MD_ALIGN_CENTER, 1, gold, buf);
         }
 
+        /* 底部 90° 缺口五灵锁胸章（置于内圈背光之上，避免 Alpha 累加泛白） */
+        draw_hero_medal(st, ctx, api, &L, hero_red, gold);
+
         st->key_dial = k_dial;
         push_dirty(dirty_out, &dirty_count, max_dirty, rc);
     }
 
     /* ---------------- Zone 2: 左上电量卡片 ---------------- */
+    uint8_t soc_alpha = (uint8_t)(clampf(low_pulse, 0.0f, 1.0f) * 255.0f);
     uint32_t k_soc = 2166136261u;
     k_soc = fnv1a_step(k_soc, (uint32_t)(has_soc ? t->soc_pct : -1));
     k_soc = fnv1a_step(k_soc, (uint32_t)(int)floorf(t->batt_voltage_v * 10.0f + 0.5f));
     k_soc = fnv1a_step(k_soc, (uint32_t)((t->flags & MD_FLAG_RANGE_VALID) ? (int)floorf(t->range_km + 0.5f) : -1));
-    k_soc = fnv1a_step(k_soc, (uint32_t)(is_low ? (int)floorf(low_pulse * 20.0f + 0.5f) : 20));
-    k_soc = fnv1a_step(k_soc, (uint32_t)(int)floorf(st->smooth_soc * 2.0f + 0.5f));
+    k_soc = fnv1a_step(k_soc, (uint32_t)soc_alpha | ((uint32_t)is_low << 8) | ((uint32_t)is_warn << 9));
+    k_soc = fnv1a_step(k_soc, float_bits(st->smooth_soc));
+    k_soc = fnv1a_step(k_soc, hero_red);
+    k_soc = fnv1a_step(k_soc, gold);
 
     if (force || k_soc != st->key_soc) {
         MiniDashRect rc = make_clamped_rect(L.left_x - 3.0f, L.b_card_y - 3.0f,
@@ -770,7 +822,6 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
 
         if (has_soc) snprintf(buf, sizeof(buf), "%d%%", (int)t->soc_pct);
         else         snprintf(buf, sizeof(buf), "--%%");
-        uint8_t soc_alpha = (uint8_t)(clampf(low_pulse, 0.0f, 1.0f) * 255.0f);
         api->draw_text(ctx, L.bar_x, L.b_card_y + L.top_card_h * 0.21f,
                        floorf(minf(50.0f * L.sy, 52.0f * L.l_scale) + 0.5f),
                        MD_FONT_HEAVY, MD_ALIGN_LEFT, 0,
@@ -800,10 +851,13 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
     /* ---------------- Zone 3: 左下功率卡片 ---------------- */
     uint32_t k_pwr = 2166136261u;
     k_pwr = fnv1a_step(k_pwr, (uint32_t)(has_power ? t->power_w : -999999));
-    k_pwr = fnv1a_step(k_pwr, (uint32_t)(int)floorf(st->smooth_power / 20.0f + 0.5f));
-    k_pwr = fnv1a_step(k_pwr, (uint32_t)(t->peak_power_w / 100));
-    k_pwr = fnv1a_step(k_pwr, (uint32_t)(int)floorf(t->batt_current_a * 10.0f + 0.5f));
-    k_pwr = fnv1a_step(k_pwr, (uint32_t)(int)floorf(st->candy_deg * 0.5f));
+    k_pwr = fnv1a_step(k_pwr, float_bits(st->smooth_power));
+    k_pwr = fnv1a_step(k_pwr, (uint32_t)t->peak_power_w);
+    k_pwr = fnv1a_step(k_pwr, float_bits(t->batt_current_a));
+    k_pwr = fnv1a_step(k_pwr, float_bits(st->candy_deg));
+    k_pwr = fnv1a_step(k_pwr, (uint32_t)is_regen);
+    k_pwr = fnv1a_step(k_pwr, hero_red);
+    k_pwr = fnv1a_step(k_pwr, gold);
 
     if (force || k_pwr != st->key_power) {
         MiniDashRect rc = make_clamped_rect(L.left_x - 3.0f, L.p_card_y - 3.0f,
@@ -1005,6 +1059,7 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
 
 static void ggbond_render_full(void *state_ptr, MiniDashHostCtx *ctx,
                                const MiniDashHostApi *api, const MiniDashTelemetry *t) {
+    if (!state_ptr || !t || !validate_host_api(api)) return;
     GGBondState *st = (GGBondState *)state_ptr;
     ggbond_render_static(st, ctx, api, t);
     st->skip_restore = 1;
