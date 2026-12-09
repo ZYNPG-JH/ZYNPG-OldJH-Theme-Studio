@@ -1,0 +1,72 @@
+name: Build GGBond C Layout Plugin (.so)
+
+on:
+  push:
+    paths:
+      - "plugins/ggbond_c/**"
+      - ".github/workflows/build-ggbond-plugin.yml"
+  pull_request:
+    paths:
+      - "plugins/ggbond_c/**"
+      - ".github/workflows/build-ggbond-plugin.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ARM cross toolchains and Pillow
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc \
+            gcc-arm-linux-gnueabihf \
+            gcc-arm-linux-gnueabi \
+            python3-pil
+
+      - name: Native compile & preview smoke test (x86_64)
+        run: |
+          gcc -std=c99 -Os -fPIC -fvisibility=hidden -shared \
+            -Wall -Wextra -Werror \
+            plugins/ggbond_c/theme_ggbond.c -lm -o /tmp/layout_ggbond_x64.so
+          python3 plugins/ggbond_c/render_preview.py \
+            --lib /tmp/layout_ggbond_x64.so \
+            --out /tmp/ggbond_preview_ci.png
+          test -s /tmp/ggbond_preview_ci.png
+
+      - name: Cross-compile ARM Linux .so (armhf & armel) and verify zero-heap symbols
+        run: |
+          mkdir -p dist_plugins
+          for pair in \
+            "arm-linux-gnueabihf:layout_ggbond_armhf.so" \
+            "arm-linux-gnueabi:layout_ggbond_armel.so"; do
+            cc="${pair%%:*}-gcc"
+            strip_bin="${pair%%:*}-strip"
+            nm_bin="${pair%%:*}-nm"
+            size_bin="${pair%%:*}-size"
+            out="dist_plugins/${pair##*:}"
+
+            "$cc" -std=c99 -Os -fPIC -fvisibility=hidden -shared \
+              -Wall -Wextra -Werror \
+              plugins/ggbond_c/theme_ggbond.c -lm -o "$out"
+            "$strip_bin" --strip-unneeded "$out"
+            "$size_bin" "$out"
+            echo "=== Undefined symbols ($out) ==="
+            "$nm_bin" -D -u "$out"
+            if "$nm_bin" -D -u "$out" | grep -Eq '\b(malloc|calloc|realloc|free)\b'; then
+              echo "ERROR: heap allocation symbol detected in $out"
+              exit 1
+            fi
+          done
+          ls -lh dist_plugins/
+
+      - name: Upload ARM .so & CI preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ggbond-c-plugin-so
+          path: |
+            dist_plugins/*.so
+            /tmp/ggbond_preview_ci.png
