@@ -1,14 +1,14 @@
-name: Build GGBond C Layout Plugin (.so)
+name: Build GGBond C Theme (.so)
 
 on:
   push:
     paths:
-      - "plugins/ggbond_c/**"
-      - ".github/workflows/build-ggbond-plugin.yml"
+      - "themes/ggbond_c/**"
+      - ".github/workflows/build-ggbond-theme.yml"
   pull_request:
     paths:
-      - "plugins/ggbond_c/**"
-      - ".github/workflows/build-ggbond-plugin.yml"
+      - "themes/ggbond_c/**"
+      - ".github/workflows/build-ggbond-theme.yml"
   workflow_dispatch:
 
 env:
@@ -48,8 +48,8 @@ jobs:
         run: |
           gcc -std=c99 -Os -fPIC -fvisibility=hidden -shared \
             -Wall -Wextra -Werror \
-            plugins/ggbond_c/theme_ggbond.c -lm -o /tmp/layout_ggbond_x64.so
-          python3 plugins/ggbond_c/render_preview.py \
+            themes/ggbond_c/theme_ggbond.c -lm -o /tmp/layout_ggbond_x64.so
+          python3 themes/ggbond_c/render_preview.py \
             --lib /tmp/layout_ggbond_x64.so \
             --out /tmp/ggbond_preview_ci.png \
             --verify-incremental
@@ -57,11 +57,11 @@ jobs:
 
           python3 - <<'PY'
           import pathlib, re, sys
-          src = pathlib.Path("plugins/ggbond_c/theme_ggbond.c").read_text(encoding="utf-8")
+          src = pathlib.Path("themes/ggbond_c/theme_ggbond.c").read_text(encoding="utf-8")
           no_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
           strings = re.findall(r'"((?:\\.|[^"\\])*)"', no_comments)
           actual = "".join(sorted({ch for s in strings for ch in s if "\u4e00" <= ch <= "\u9fff"}))
-          expected = pathlib.Path("plugins/ggbond_c/charset_zh.txt").read_text(encoding="utf-8").strip()
+          expected = pathlib.Path("themes/ggbond_c/charset_zh.txt").read_text(encoding="utf-8").strip()
           if actual != expected:
               print(f"ERROR: charset_zh.txt mismatch!\nactual  ({len(actual)}): {actual}\nexpected({len(expected)}): {expected}")
               sys.exit(1)
@@ -70,15 +70,15 @@ jobs:
 
       - name: Cross-compile SPHE8368-U Cortex-A7 hardfp .so & enforce GLIBC <= 2.30 + zero-heap gates
         run: |
-          mkdir -p dist_plugins
+          mkdir -p dist_themes
           TC="/tmp/${ARM_TC_NAME}/bin/arm-none-linux-gnueabihf"
-          OUT="dist_plugins/layout_ggbond_armhf.so"
+          OUT="dist_themes/layout_ggbond_armhf.so"
 
           "${TC}-gcc" \
             -mcpu=cortex-a7 -mthumb -mfpu=neon -mfloat-abi=hard \
             -std=c99 -Os -fPIC -fvisibility=hidden -shared \
             -Wall -Wextra -Werror \
-            plugins/ggbond_c/theme_ggbond.c -lm -o "$OUT"
+            themes/ggbond_c/theme_ggbond.c -lm -o "$OUT"
           "${TC}-strip" --strip-unneeded "$OUT"
           "${TC}-size" "$OUT"
           ls -lh "$OUT"
@@ -107,7 +107,7 @@ jobs:
       - name: Upload ARM Cortex-A7 .so & CI preview artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ggbond-c-plugin-armhf-so
+          name: ggbond-c-theme-armhf-so
           path: |
-            dist_plugins/layout_ggbond_armhf.so
+            dist_themes/layout_ggbond_armhf.so
             /tmp/ggbond_preview_ci.png

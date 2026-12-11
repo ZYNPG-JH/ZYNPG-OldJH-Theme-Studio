@@ -7,9 +7,9 @@
  *
  * 编译运行（Windows MinGW）：
  *   gcc -std=c99 -O2 -Wall -Wextra -Werror \
- *       plugins/ggbond_c/c_host_preview.c plugins/ggbond_c/theme_ggbond.c \
+ *       themes/ggbond_c/c_host_preview.c themes/ggbond_c/theme_ggbond.c \
  *       -lgdi32 -lm -o ggbond_c_host.exe
- *   ./ggbond_c_host.exe plugins/ggbond_c/c_host_preview.png
+ *   ./ggbond_c_host.exe themes/ggbond_c/c_host_preview.png
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -746,13 +746,32 @@ int main(int argc, char **argv) {
         plugin->on_init(st_inc,  &ctx, &api);
         plugin->on_init(st_full, &ctx, &api);
 
-        struct { const char *name; float spd; int32_t pwr; int32_t soc; uint8_t gear; uint8_t mode; uint32_t add_f; uint32_t del_f; } seq[] = {
-            { "boost_95",     95.0f,  4200, 84, 1, 1, 0,              0 },
-            { "stop_0",        0.0f,     0, 84, 0, 0, 0,              0 },
-            { "regen_82_s36", 82.0f,  -950, 36, 1, 1, 0,              0 },
-            { "regen_82_s34", 82.0f,  -950, 34, 1, 1, 0,              0 },
-            { "low18_cruise", 18.0f,   600, 18, 1, 0, MD_FLAG_CRUISE, 0 },
-            { "fault_lean",    0.0f,     0, 18, 0, 0, MD_FLAG_FAULT,  MD_FLAG_SHOW_TIRE }
+        struct {
+            const char *name;
+            float spd;
+            int32_t pwr;
+            int32_t soc;
+            uint8_t gear;
+            uint8_t mode;
+            int32_t motor_temp;
+            float batt_temp;
+            float vdiff;
+            uint8_t month;
+            uint8_t day;
+            uint32_t now_ms;
+            uint32_t add_f;
+            uint32_t del_f;
+        } seq[] = {
+            { "boost_95",     95.0f,  4200, 84, 1, 1,  48,  32.0f, 0.014f, 12, 7, 2560, 0, 0 },
+            { "stop_0",        0.0f,     0, 84, 0, 0,  48,  32.0f, 0.014f, 12, 7, 2720, 0, 0 },
+            { "regen_82_s36", 82.0f,  -950, 36, 1, 1,  48,  32.0f, 0.014f, 12, 7, 2880, 0, 0 },
+            { "regen_82_s34", 82.0f,  -950, 34, 1, 1,  48,  32.0f, 0.014f, 12, 7, 3040, 0, 0 },
+            { "low18_cruise", 18.0f,   600, 18, 1, 0,  48,  32.0f, 0.014f, 12, 7, 3200, MD_FLAG_CRUISE, 0 },
+            { "fault_lean",    0.0f,     0, 18, 0, 0,  48,  32.0f, 0.014f, 12, 7, 3360, MD_FLAG_FAULT, MD_FLAG_SHOW_TIRE },
+            { "cold_sentinel", 0.0f,     0, 62, 0, 0, -99, -99.0f, 0.0f,    0, 0, 3520, MD_FLAG_READY, MD_FLAG_PHONE_VALID | MD_FLAG_SHOW_TIRE },
+            { "turn_l_on",    42.0f,  1400, 62, 1, 1,  35,  24.0f, 0.012f,  0, 0, 2400, MD_FLAG_TURN_LEFT | MD_FLAG_HIGH_BEAM | MD_FLAG_READY, MD_FLAG_PHONE_VALID },
+            { "turn_l_off",   42.0f,  1400, 62, 1, 1,  35,  24.0f, 0.012f,  0, 0, 2800, MD_FLAG_TURN_LEFT | MD_FLAG_HIGH_BEAM | MD_FLAG_READY, MD_FLAG_PHONE_VALID },
+            { "turn_r_stand",  0.0f,     0, 62, 0, 0,  35,  24.0f, 0.012f,  0, 0, 3200, MD_FLAG_TURN_RIGHT | MD_FLAG_SIDE_STAND, MD_FLAG_PHONE_VALID }
         };
         MiniDashTelemetry mt = t;
         uint32_t base_f = t.flags;
@@ -764,14 +783,19 @@ int main(int argc, char **argv) {
 
         int n_seq = (int)(sizeof(seq) / sizeof(seq[0]));
         for (int i = 0; i < n_seq; ++i) {
-            mt.now_ms      += 160;
-            mt.dt_ms        = 160;
-            mt.speed_kmh    = seq[i].spd;
-            mt.power_w      = seq[i].pwr;
-            mt.soc_pct      = seq[i].soc;
-            mt.gear         = seq[i].gear;
-            mt.driving_mode = seq[i].mode;
-            mt.flags        = (base_f | seq[i].add_f) & ~seq[i].del_f;
+            mt.now_ms         = seq[i].now_ms;
+            mt.dt_ms          = 160;
+            mt.speed_kmh      = seq[i].spd;
+            mt.power_w        = seq[i].pwr;
+            mt.soc_pct        = seq[i].soc;
+            mt.gear           = seq[i].gear;
+            mt.driving_mode   = seq[i].mode;
+            mt.motor_temp_c   = seq[i].motor_temp;
+            mt.batt_temp_c    = seq[i].batt_temp;
+            mt.batt_vdiff_v   = seq[i].vdiff;
+            mt.date_month     = seq[i].month;
+            mt.date_day       = seq[i].day;
+            mt.flags          = (base_f | seq[i].add_f) & ~seq[i].del_f;
 
             MiniDashRect dr[MINIDASH_MAX_DIRTY_RECTS];
             ctx.rgba = inc_fb;
@@ -796,8 +820,73 @@ int main(int argc, char **argv) {
                         i, seq[i].name, diff_px, first_x, first_y);
                 return 1;
             }
-            printf("[PASS] C audit frame #%d (%-12s): dirty=%d, 0 pixel diffs\n", i, seq[i].name, nd);
+            printf("[PASS] C audit frame #%d (%-13s): dirty=%d, 0 pixel diffs\n", i, seq[i].name, nd);
         }
+
+        /* Verify P-gear idle convergence yields dirty == 0 (allows 500ms sleep in firmware) */
+        mt = t;
+        mt.speed_kmh = 0.0f;
+        mt.power_w = 0;
+        mt.gear = 0;
+        mt.driving_mode = 0;
+        mt.flags = base_f & ~MD_FLAG_CHARGING;
+        for (int step = 0; step < 12; ++step) {
+            mt.now_ms += 160;
+            mt.dt_ms = 160;
+            MiniDashRect dr[MINIDASH_MAX_DIRTY_RECTS];
+            ctx.rgba = inc_fb;
+            plugin->on_render_dynamic(st_inc, &ctx, &api, &mt, dr, MINIDASH_MAX_DIRTY_RECTS);
+            ctx.rgba = full_fb;
+            plugin->on_render(st_full, &ctx, &api, &mt);
+        }
+        mt.now_ms += 16;
+        mt.dt_ms = 16;
+        {
+            MiniDashRect dr[MINIDASH_MAX_DIRTY_RECTS];
+            ctx.rgba = inc_fb;
+            int nd_idle = plugin->on_render_dynamic(st_inc, &ctx, &api, &mt, dr, MINIDASH_MAX_DIRTY_RECTS);
+            ctx.rgba = full_fb;
+            plugin->on_render(st_full, &ctx, &api, &mt);
+            if (nd_idle != 0) {
+                fprintf(stderr, "[FAIL] C audit P-gear idle expected dirty=0, got %d\n", nd_idle);
+                return 1;
+            }
+            printf("[PASS] C audit P-gear idle: dirty=%d (stationary lollipop stopped)\n", nd_idle);
+        }
+
+        /* Verify MD_FLAG_FORCE_REDRAW restores corrupted dynamic zones without calling on_render_static */
+        for (int py = 180; py < 360; ++py) {
+            for (int px = 380; px < 640; ++px) {
+                size_t off = ((size_t)py * CANVAS_W + (size_t)px) * 4u;
+                inc_fb[off + 0] = 255; inc_fb[off + 1] = 0; inc_fb[off + 2] = 255; inc_fb[off + 3] = 255;
+            }
+        }
+        for (int py = 120; py < 220; ++py) {
+            for (int px = 40; px < 240; ++px) {
+                size_t off = ((size_t)py * CANVAS_W + (size_t)px) * 4u;
+                inc_fb[off + 0] = 255; inc_fb[off + 1] = 0; inc_fb[off + 2] = 255; inc_fb[off + 3] = 255;
+            }
+        }
+        mt.now_ms += 16;
+        mt.dt_ms = 16;
+        mt.flags |= MD_FLAG_FORCE_REDRAW;
+        {
+            MiniDashRect dr[MINIDASH_MAX_DIRTY_RECTS];
+            ctx.rgba = inc_fb;
+            int nd_force = plugin->on_render_dynamic(st_inc, &ctx, &api, &mt, dr, MINIDASH_MAX_DIRTY_RECTS);
+            ctx.rgba = full_fb;
+            plugin->on_render(st_full, &ctx, &api, &mt);
+            int diff_px = 0;
+            for (size_t off = 0; off < fb_bytes; off += 4u) {
+                if (memcmp(inc_fb + off, full_fb + off, 4u) != 0) diff_px++;
+            }
+            if (nd_force != 7 || diff_px != 0) {
+                fprintf(stderr, "[FAIL] C audit FORCE_REDRAW: nd=%d diffs=%d\n", nd_force, diff_px);
+                return 1;
+            }
+            printf("[PASS] C audit FORCE_REDRAW: dirty=%d, 0 pixel diffs\n", nd_force);
+        }
+        mt.flags &= ~MD_FLAG_FORCE_REDRAW;
 
         ctx.rgba = saved_fb;
         free(st_inc); free(st_full);

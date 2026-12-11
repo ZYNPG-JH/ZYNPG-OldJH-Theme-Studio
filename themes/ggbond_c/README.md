@@ -1,13 +1,13 @@
-# `ggbond_c` — 猪猪侠 · 五灵超星（纯 C99 `.so` 布局插件原型 · ABI v2）
+# `ggbond_c` — 猪猪侠 · 五灵超星（纯 C99 `.so` 原生主题 · ABI v2）
 
-基于 `zeewho-labs/themes` 中 `com.zeewho.style.ggbond` 的三区电摩仪表视觉架构，翻译为**零 `malloc`、零第三方图形库、支持静态层缓存 + 7 分区脏矩形增量刷新**的纯 C99 动态库布局插件原型，面向 AE5i MiniDash v4（SPHE8368-U Cortex-A7 hardfp）原生加载探索。
+基于 `zeewho-labs/themes` 中 `com.zeewho.style.ggbond` 的三区电摩仪表视觉架构，翻译为**零 `malloc`、零第三方图形库、支持静态层缓存 + 7 分区脏矩形增量刷新**的纯 C99 动态库原生主题，面向 AE5i MiniDash v4（SPHE8368-U Cortex-A7 hardfp）原生加载。
 
 ![preview](preview.png)
 
 ## 定位边界（与 Schema v3 `custom_canvas` 的关系）
 
 - **Schema v3 `custom_canvas`（生产推荐）**：面向普通用户与主题创作者的**零代码、可视化拖拽、安全无线推包**引擎（`v1.1.0` 已在车机与 Studio 正式上线）。
-- **`plugins/ggbond_c/`（实验性原生 C `.so` 原型）**：面向具备极高绘图自由度或原生算力需求的插件架构探索；若车机固件后续放开 `dlopen` 加载，须叠加 **Ed25519 签名 / 开发者开关准入**、分区可执行检查与 **`Boot-Guard` 崩溃自动回退**。
+- **`themes/ggbond_c/`（原生 C `.so` 主题）**：面向具备极高绘图自由度或原生算力需求的主题实现；车机固件加载时叠加 **Ed25519 签名 / 开发者开关准入**、分区可执行检查与 **`Boot-Guard` 崩溃自动回退**。
 
 ## 目录说明
 
@@ -27,7 +27,7 @@
 
 ```powershell
 gcc -std=c99 -O2 -Wall -Wextra -Werror `
-  plugins/ggbond_c/c_host_preview.c plugins/ggbond_c/theme_ggbond.c `
+  themes/ggbond_c/c_host_preview.c themes/ggbond_c/theme_ggbond.c `
   -lgdi32 -lm -o ggbond_c_host.exe
 .\ggbond_c_host.exe ggbond_c_host_preview.png
 ```
@@ -37,8 +37,8 @@ gcc -std=c99 -O2 -Wall -Wextra -Werror `
 **方式 2：Python `ctypes` + Pillow（支持 `--hero` 叠加自定义胸章图）**
 
 ```powershell
-python plugins/ggbond_c/render_preview.py
-python plugins/ggbond_c/render_preview.py --hero path/to/hero.png --out plugins/ggbond_c/preview.png
+python themes/ggbond_c/render_preview.py
+python themes/ggbond_c/render_preview.py --hero path/to/hero.png --out themes/ggbond_c/preview.png
 ```
 
 ## 交叉编译为 SPHE8368-U `layout.so`（`GLIBC <= 2.30`）
@@ -50,11 +50,11 @@ arm-none-linux-gnueabihf-gcc \
   -mcpu=cortex-a7 -mthumb -mfpu=neon -mfloat-abi=hard \
   -std=c99 -Os -fPIC -fvisibility=hidden -shared \
   -Wall -Wextra -Werror \
-  plugins/ggbond_c/theme_ggbond.c -lm -o layout_ggbond_armhf.so
+  themes/ggbond_c/theme_ggbond.c -lm -o layout_ggbond_armhf.so
 arm-none-linux-gnueabihf-strip --strip-unneeded layout_ggbond_armhf.so
 ```
 
-仓库 CI 工作流 `.github/workflows/build-ggbond-plugin.yml` 自动使用官方 **Arm GNU Toolchain 9.2** 交叉编译 `layout_ggbond_armhf.so`，并强制执行三道闸门：
+仓库 CI 工作流 `.github/workflows/build-ggbond-theme.yml` 自动使用官方 **Arm GNU Toolchain 9.2** 交叉编译 `layout_ggbond_armhf.so`，并强制执行三道闸门：
 - 零警告通过 `-Wall -Wextra -Werror` 与 `charset_zh.txt` 同步检查。
 - `nm -D -u` 断言零 `malloc`/`calloc`/`realloc`/`free` 堆分配符号。
 - `readelf -V` 断言最高动态符号版本 **`<= GLIBC_2.30`**（实测为 `GLIBC_2.27`）。
