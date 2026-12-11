@@ -10,6 +10,7 @@
 #include "minidash_plugin_abi.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -448,7 +449,8 @@ static void draw_hero_medal(const GGBondState *st, MiniDashHostCtx *ctx,
 }
 
 static int validate_host_api(const MiniDashHostApi *api) {
-    if (!api || api->struct_size < (uint32_t)sizeof(MiniDashHostApi)) {
+    uint32_t min_base = (uint32_t)(offsetof(MiniDashHostApi, restore_static_rect) + sizeof(api->restore_static_rect));
+    if (!api || api->struct_size < min_base) {
         return 0;
     }
     return api->clear_grad_v3 != NULL
