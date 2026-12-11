@@ -46,7 +46,7 @@ pub const SUPPORTED_CANVAS_KINDS: [&str; 18] = [
     "image",
 ];
 
-pub const SUPPORTED_CANVAS_BINDS: [&str; 32] = [
+pub const SUPPORTED_CANVAS_BINDS: [&str; 54] = [
     "speed_kmh",
     "power_w",
     "soc_pct",
@@ -55,14 +55,20 @@ pub const SUPPORTED_CANVAS_BINDS: [&str; 32] = [
     "motor_rpm",
     "motor_temp_c",
     "batt_temp_c",
+    "temp_c",
     "odo_km",
     "trip_km",
+    "trip1_km",
+    "trip2_km",
     "range_km",
     "front_bar",
     "rear_bar",
+    "front_temp_c",
+    "rear_temp_c",
     "batt_12v_v",
     "avg_speed_kmh",
     "max_speed_kmh",
+    "trip1_avg_power",
     "clock",
     "gear",
     "driving_mode",
@@ -70,15 +76,42 @@ pub const SUPPORTED_CANVAS_BINDS: [&str; 32] = [
     "lamp_turn_right",
     "lamp_low_beam",
     "lamp_high_beam",
+    "lamp_pos_light",
+    "lamp_auto_light",
     "lamp_ready",
     "lamp_side_stand",
     "lamp_charging",
     "lamp_abs_fault",
+    "lamp_abs_off",
+    "lamp_elec_connect",
+    "ae4_nitrogen",
+    "bt_connected",
+    "proj_connected",
+    "charging_time_min",
+    "peak_power_w",
+    "trip1_drive_h",
+    "trip1_drive_m",
+    "odo_avg_power",
+    "media_playing",
+    "dash_info_page",
+    "lamp_tc",
     "lamp_fault",
     "lamp_low_batt",
     "lamp_cruise",
     "lamp_ble_key",
     "auto_hold",
+    "lamp_parking",
+];
+
+pub const SUPPORTED_FX_STYLES: [&str; 8] = [
+    "auto",
+    "blades",
+    "reticle",
+    "aura",
+    "horology",
+    "poetic",
+    "daylight",
+    "none",
 ];
 
 pub const SUPPORTED_CHROME_STYLES: [&str; 4] = [
@@ -257,6 +290,12 @@ pub struct TransitionSpec {
     pub focus_glide_ms: i32,
     pub enable_nitro_fx: bool,
     pub enable_toast_anim: bool,
+    pub fx_style: String,
+    pub enable_state_fx: bool,
+    pub enable_interactive_dock: bool,
+    pub fx_primary_color: String,
+    pub fx_secondary_color: String,
+    pub sport_tagline: String,
 }
 
 impl Default for TransitionSpec {
@@ -267,6 +306,12 @@ impl Default for TransitionSpec {
             focus_glide_ms: 55,
             enable_nitro_fx: true,
             enable_toast_anim: true,
+            fx_style: "auto".into(),
+            enable_state_fx: true,
+            enable_interactive_dock: true,
+            fx_primary_color: String::new(),
+            fx_secondary_color: String::new(),
+            sport_tagline: String::new(),
         }
     }
 }
@@ -605,6 +650,32 @@ impl ThemeSpec {
                 self.transitions.page_transition.clone(),
             ));
         }
+        if !SUPPORTED_FX_STYLES.contains(&self.transitions.fx_style.as_str()) {
+            return Err(SchemaError::InvalidTransitionStyle(
+                self.transitions.fx_style.clone(),
+            ));
+        }
+        if !self.transitions.fx_primary_color.is_empty()
+            && parse_hex_rgba(&self.transitions.fx_primary_color).is_none()
+        {
+            return Err(SchemaError::InvalidColor {
+                field: "transitions.fx_primary_color",
+                value: self.transitions.fx_primary_color.clone(),
+            });
+        }
+        if !self.transitions.fx_secondary_color.is_empty()
+            && parse_hex_rgba(&self.transitions.fx_secondary_color).is_none()
+        {
+            return Err(SchemaError::InvalidColor {
+                field: "transitions.fx_secondary_color",
+                value: self.transitions.fx_secondary_color.clone(),
+            });
+        }
+        if self.transitions.sport_tagline.len() > 48 {
+            return Err(SchemaError::InvalidTransitionStyle(
+                self.transitions.sport_tagline.clone(),
+            ));
+        }
         for (field, val) in [
             ("ui_chrome.bg_color", &self.ui_chrome.bg_color),
             ("ui_chrome.topbar_bg", &self.ui_chrome.topbar_bg),
@@ -724,7 +795,7 @@ impl ThemeSpec {
 
     pub fn builtin_neon_cyber() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "neon_cyber".into(),
             name: "霓虹赛道".into(),
             layout: "neon_cyber".into(),
@@ -770,7 +841,13 @@ impl ThemeSpec {
                 subtitle_text: "NEON CYBER · MINIDASH V4".into(),
                 ..BootAnimSpec::default()
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "blades".into(),
+                fx_primary_color: "#FF1EE0FF".into(),
+                fx_secondary_color: "#FF9BF23A".into(),
+                sport_tagline: "CYBER OVERDRIVE".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
             canvas_elements: Vec::new(),
@@ -779,7 +856,7 @@ impl ThemeSpec {
 
     pub fn builtin_apex_dial() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "apex_dial".into(),
             name: "机械双环".into(),
             layout: "apex_dial".into(),
@@ -825,7 +902,13 @@ impl ThemeSpec {
                 subtitle_text: "APEX DIAL · MINIDASH V4".into(),
                 ..BootAnimSpec::default()
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "horology".into(),
+                fx_primary_color: "#FF22D3EE".into(),
+                fx_secondary_color: "#FFEF4444".into(),
+                sport_tagline: "TWIN CHRONO APEX".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
             canvas_elements: Vec::new(),
@@ -834,7 +917,7 @@ impl ThemeSpec {
 
     pub fn builtin_warp_hud() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "warp_hud".into(),
             name: "曲速机甲".into(),
             layout: "warp_hud".into(),
@@ -880,7 +963,13 @@ impl ThemeSpec {
                 subtitle_text: "WARP HUD · MINIDASH V4".into(),
                 ..BootAnimSpec::default()
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "reticle".into(),
+                fx_primary_color: "#FF38BDF8".into(),
+                fx_secondary_color: "#FFF59E0B".into(),
+                sport_tagline: "WARP DRIVE ENGAGED".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
             canvas_elements: Vec::new(),
@@ -889,7 +978,7 @@ impl ThemeSpec {
 
     pub fn builtin_daylight_clean() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "daylight_clean".into(),
             name: "日间晴空".into(),
             layout: "daylight_clean".into(),
@@ -936,7 +1025,13 @@ impl ThemeSpec {
                 subtitle_text: "DAYLIGHT CLEAN · MINIDASH V4".into(),
                 ..BootAnimSpec::default()
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "daylight".into(),
+                fx_primary_color: "#FF0284C7".into(),
+                fx_secondary_color: "#FF16A34A".into(),
+                sport_tagline: "DAYLIGHT CRUISE".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec {
                 enabled: false,
                 ..DayPaletteSpec::default()
@@ -948,7 +1043,7 @@ impl ThemeSpec {
 
     pub fn builtin_minimal_pure() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "minimal_pure".into(),
             name: "极简壁纸".into(),
             layout: "minimal_pure".into(),
@@ -994,7 +1089,13 @@ impl ThemeSpec {
                 subtitle_text: "MINIMAL PURE · MINIDASH V4".into(),
                 ..BootAnimSpec::default()
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "poetic".into(),
+                fx_primary_color: "#FF38E8FF".into(),
+                fx_secondary_color: "#FF8DF550".into(),
+                sport_tagline: "PURE HORIZON".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
             canvas_elements: Vec::new(),
@@ -1004,7 +1105,7 @@ impl ThemeSpec {
     /// Showcase third-party custom theme demonstrating declarative custom_widgets binding.
     pub fn custom_track_pro() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "track_pro_custom".into(),
             name: "极核赛道Pro".into(),
             layout: "apex_dial".into(),
@@ -1050,7 +1151,13 @@ impl ThemeSpec {
                 subtitle_text: "TRACK PRO · MINIDASH V4".into(),
                 ..BootAnimSpec::default()
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "blades".into(),
+                fx_primary_color: "#FFF43F5E".into(),
+                fx_secondary_color: "#FF38BDF8".into(),
+                sport_tagline: "TRACK PRO TELEMETRY".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec::default(),
             custom_widgets: vec![
                 CustomWidgetSpec {
@@ -1088,7 +1195,7 @@ impl ThemeSpec {
 
     pub fn builtin_hypermi() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 4,
             id: "hypermi".into(),
             name: "澎湃座舱 · 无极光翼".into(),
             layout: "hypermi".into(),
@@ -1127,7 +1234,13 @@ impl ThemeSpec {
             anim_intensity: 1.0,
             ui_chrome: UiChromeSpec::default(),
             boot_anim: BootAnimSpec::default(),
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "blades".into(),
+                fx_primary_color: "#FF3898FF".into(),
+                fx_secondary_color: "#FFFFB84D".into(),
+                sport_tagline: "HYPERMI ULTRA".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec::default(),
             custom_widgets: Vec::new(),
             canvas_elements: Vec::new(),
@@ -1136,7 +1249,7 @@ impl ThemeSpec {
 
     pub fn custom_canvas_horizon() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             id: "canvas_horizon".into(),
             name: "自由画布 · 极简视界".into(),
             layout: "custom_canvas".into(),
@@ -1185,7 +1298,13 @@ impl ThemeSpec {
                 logo_text: "HORIZON v3".into(),
                 subtitle_text: "CUSTOM CANVAS · DECLARATIVE ENGINE".into(),
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "aura".into(),
+                fx_primary_color: "#FF38BDF8".into(),
+                fx_secondary_color: "#FF34EE8E".into(),
+                sport_tagline: "HORIZON COCKPIT".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec {
                 enabled: false,
                 ..DayPaletteSpec::default()
@@ -1300,7 +1419,7 @@ impl ThemeSpec {
 
     pub fn custom_canvas_mecha() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             id: "canvas_mecha".into(),
             name: "自由画布 · 机甲星环".into(),
             layout: "custom_canvas".into(),
@@ -1349,7 +1468,13 @@ impl ThemeSpec {
                 logo_text: "MECHA v3.1".into(),
                 subtitle_text: "CHAMFER WING · DIAL TICKS · BIDIR BAR".into(),
             },
-            transitions: TransitionSpec::default(),
+            transitions: TransitionSpec {
+                fx_style: "reticle".into(),
+                fx_primary_color: "#FFFFD000".into(),
+                fx_secondary_color: "#FFE61E2A".into(),
+                sport_tagline: "MECHA REACTOR".into(),
+                ..TransitionSpec::default()
+            },
             day_palette: DayPaletteSpec {
                 enabled: false,
                 ..DayPaletteSpec::default()

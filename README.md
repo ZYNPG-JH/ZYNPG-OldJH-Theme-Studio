@@ -1,8 +1,8 @@
 # ZYNPG-OldJH-Theme-Studio
 
-Open-source **Theme Studio**, **Schema v2/v3 (`custom_canvas`) Specification**, **Presets (`.ztheme`)**, and **Android Theme Pusher** for **ZEEHO AE5i MiniDash (`1024×600`)**.
+Open-source **Theme Studio**, **Schema v2/v3/v4 (`custom_canvas` + 5-Page Interactive Hub + State FX) Specification**, **99 Production Themes (`.ztheme`)**, and **Android Theme Pusher** for **ZEEHO AE4 / AE5 MiniDash (`1024×600`)**.
 
-> 面向 ZEEHO AE5i 第三方极速开源仪表固件（MiniDash v4 · 单主题槽位架构）的主题可视化自由画布设计工坊、CLI 校验打包工具与手机端直推客户端。
+> 面向 ZEEHO AE4 / AE5 第三方极速开源仪表固件（MiniDash Schema v4 · 5 页原厂交互中枢 + 单主题槽位架构）的主题可视化自由画布设计工坊、CLI 校验打包工具、99 套全量量产主题库与手机端直推客户端。
 
 ---
 
@@ -18,14 +18,26 @@ Open-source **Theme Studio**, **Schema v2/v3 (`custom_canvas`) Specification**, 
 
 ![boot_anim](previews/boot_hypermi_wings_montage.png)
 
+### AE4 实机 V4 全景验证（5 页交互中枢 & 6 大 `fx_style` 状态过渡）
+
+| 5 页交互中枢 / 实时歌词 / 主菜单 (`interactive_pages: 5`) | 6 大 `fx_style` 多状态与过渡动效矩阵 |
+|---|---|
+| ![v4_interactive](previews/ae4_v4_interactive_pages_montage.png) | ![v4_state_fx](previews/ae4_v4_state_transitions_montage.png) |
+
 ---
 
 ## 核心特性
 
-- **单主题槽位模型（Schema v2 / v3）**：支持一套激活主题原子热替换（`theme.json` + 可选 `bg.png` / `boot_logo.png` / `preview.png` + `assets/*.png` 精灵图），统一管控主仪表、`ui_chrome` 二级页面玻璃样式、`boot_anim` 8 种开机动画、`transitions` 转场与 `day_palette` 日夜大灯联动调色板。
-- **自由画布引擎（Schema v3 / v3.1 `"layout": "custom_canvas"`）**：脱离固定模板坐标限制，支持最多 `48` 个声明式元件（`18` 种类型：`rect` / `chamfer_rect` 切角机甲卡 / `line` / `circle` / `label` / `big_number` / `text` / `pill` / `bar` 含双向功率条 / `segmented_bar` / `arc` / `segmented_arc` / `dial_ticks` 刻度盘 / `needle` / `telltale` / `curve` / `glow` 限域光晕 / `image` 双线性旋转裁剪）、`32` 项车辆信号、`visible_when`、`warn_color`/`red_color`、`compute_static_bake_mask` Z 序防遮挡静态烘焙与分类型脏矩形量化。
-- **所见即所得桌面工坊 Pro + CLI (`ztheme-studio`)**：Rust (`egui` / `eframe`) 「自由画布 v3」页签支持点选/拖拽/右下角缩放、**64 步 Undo/Redo (`Ctrl+Z`/`Ctrl+Y`)**、键盘方向键微移与 `Ctrl+D`/`Delete`、对齐与层级置顶/置底、智能居中参考线、加载 `.ztheme`/`.json` 以及实时 **Schema 校验 + WCAG 对比度 + 脏区占比诊断**。
-- **9 套开箱即用预设主题**：`hypermi`、`canvas_mecha`（v3.1 机甲星环）、`canvas_horizon`（v3 极简视界）、`neon_cyber`、`apex_dial`、`warp_hud`、`daylight_clean`、`minimal_pure`、`track_pro_custom`。
+- **Schema v4 全域交互中枢（`interactive_pages: 5`，AE4 / AE5 统一）**：全部 99 套主题原生支持 Page 0 自由 HUD（非遮挡顶部状态胶囊 + 侧边 TPMS + 紧凑避让歌词胶囊 + `y=566..596` 交互 Dock）、Page 1 性能与行程（0-50km/h 加速计时/实时功率曲线/能耗统计）、Page 2 三电总览、Page 3 蓝牙与无线投屏、Page 4 黑胶媒体同步歌词，支持 `blades` / `reticle` / `aura` / `horology` / `poetic` / `daylight` 6 大 `fx_style` 状态过渡动效。
+- **单主题槽位模型（Schema v2 / v3 / v4）**：支持一套激活主题原子热替换（`theme.json` + 可选 `bg.png` / `boot_logo.png` / `preview.png` + `assets/*.png` 精灵图），统一管控主仪表、`ui_chrome` 二级页面玻璃样式、`boot_anim` 8 种开机动画、`transitions` 转场与 `day_palette` 日夜大灯联动调色板。
+- **自由画布引擎（Schema v3 / v4 `"layout": "custom_canvas"`）**：脱离固定模板坐标限制，支持最多 `48` 个声明式元件（`18` 种类型：`rect` / `chamfer_rect` 切角机甲卡 / `line` / `circle` / `label` / `big_number` / `text` / `pill` / `bar` 含双向功率条 / `segmented_bar` / `arc` / `segmented_arc` / `dial_ticks` 刻度盘 / `needle` / `telltale` / `curve` / `glow` 限域光晕 / `image` 双线性旋转裁剪）、`54` 项绑定信号（含 `visible_when`、`warn_color`/`red_color`）、`compute_static_bake_mask` Z 序防遮挡静态烘焙与分类型脏矩形量化。
+- **所见即所得桌面工坊 Pro + CLI (`ztheme-studio` + `motion_fx.py`)**：Rust (`egui` / `eframe`) 「自由画布 v3」页签支持点选/拖拽/右下角缩放、**64 步 Undo/Redo (`Ctrl+Z`/`Ctrl+Y`)**、键盘方向键微移与 `Ctrl+D`/`Delete`、对齐与层级置顶/置底、智能居中参考线、加载 `.ztheme`/`.json` 以及实时 **Schema 校验 + WCAG 对比度 + 脏区占比诊断**；`motion_fx.py` 负责为全量自定义主题注入 V4 交互与状态动效参数。
+- **99 套已校验 V4 主题全集**：
+  - `presets/`：**9** 套预设主题（`hypermi`、`canvas_mecha`、`canvas_horizon`、`neon_cyber`、`apex_dial`、`warp_hud`、`daylight_clean`、`minimal_pure`、`track_pro_custom`）
+  - `themes/story_20/`：**20** 套原创故事主题
+  - `themes/legacy_20/`：**20** 套经典延展主题
+  - `themes/cinema_50/`：**50** 套知名动画与电影主题
+  - 全量索引与 MD5/SHA256 清单：[themes/catalog.json](themes/catalog.json)
 - **Android 手机端推包客户端 (`android_theme_pusher`)**：零 Gradle 轻量级 Java 工程，支持 Wi-Fi SoftAP 直连 `:10950` 推送 `.ztheme`。
 - **实验性原生 C 插件原型 (`plugins/ggbond_c/`, PR #1)**：零堆分配纯 C99 `layout.so` 原型（`minidash_plugin_abi.h` + `theme_ggbond.c`），面向桌面 `ctypes` 预览与原生插件 ABI 探索；与当前生产可用的 **Schema v3 `custom_canvas` 声明式安全引擎** 区分，车机固件 `dlopen` 宿主及签名/开发者准入校验尚待后续版本完善。
 
@@ -82,8 +94,13 @@ ZYNPG-OldJH-Theme-Studio/
 │   ├── schema_v2_reference.json  # 参考 schema_v2 theme.json 模板
 │   ├── schema_v3_canvas_reference.json # 参考 schema_v3 custom_canvas 模板
 │   └── schema_v3_mecha_reference.json  # 参考 schema_v3.1 canvas_mecha 模板
-├── presets/                      # 9 套预设 .ztheme 包（含 canvas_mecha 与 canvas_horizon）
-├── previews/                     # 预设布局、二级界面与开机动画蒙太奇预览 PNG
+├── presets/                      # 9 套预设 V4 .ztheme 包（含 canvas_mecha 与 canvas_horizon）
+├── themes/                       # 全量 90 套扩展 V4 .ztheme 主题与 catalog.json 索引
+│   ├── catalog.json              # 99 套全量主题元数据、MD5/SHA256 与路径清单
+│   ├── story_20/                 # 20 套原创故事主题
+│   ├── legacy_20/                # 20 套经典延展主题
+│   └── cinema_50/                # 50 套知名动画与电影主题
+├── previews/                     # 预设布局、AE4 实机 V4 交互/状态蒙太奇与开机动画预览 PNG
 ├── plugins/ggbond_c/             # [实验性原型] 零堆分配 C99 原生 .so 布局插件示例
 └── LICENSE                       # MIT License
 ```

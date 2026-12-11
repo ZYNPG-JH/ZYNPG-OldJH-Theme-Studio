@@ -48,10 +48,12 @@ mod tests {
         let mut assets = BTreeMap::new();
         assets.insert("assets/badge.png".to_string(), fake_png.clone());
 
-        let built = build_ztheme_v3_bytes(&t, None, None, None, &assets).expect("pack v3");
-        assert_eq!(built.theme.schema_version, 3);
-        let unpacked = unpack_ztheme_bytes(&built.zip_bytes).expect("unpack v3");
-        assert_eq!(unpacked.theme.schema_version, 3);
+        let built = build_ztheme_v3_bytes(&t, None, None, None, &assets).expect("pack v4");
+        assert_eq!(built.theme.schema_version, 4);
+        assert!(built.theme.transitions.enable_interactive_dock);
+        assert_eq!(built.theme.transitions.fx_style, "aura");
+        let unpacked = unpack_ztheme_bytes(&built.zip_bytes).expect("unpack v4");
+        assert_eq!(unpacked.theme.schema_version, 4);
         assert_eq!(unpacked.assets.get("assets/badge.png"), Some(&fake_png));
     }
 
