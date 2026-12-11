@@ -342,6 +342,48 @@ static void draw_mini_lollipop(MiniDashHostCtx *ctx, const MiniDashHostApi *api,
     api->stroke_circle(ctx, cx, cy, r, 1.0f, md_argb(90, 255, 255, 255));
 }
 
+/* 顶部左右转向灯箭头胶囊（严格收敛于 Zone 0 顶栏 y 范围内） */
+static void draw_turn_arrow(MiniDashHostCtx *ctx, const MiniDashHostApi *api,
+                            float cx, float cy, int dir, int blink_on,
+                            float u, uint32_t ok_green) {
+    float pw = 34.0f * u;
+    float ph = 22.0f * u;
+    float pr = ph * 0.5f;
+    uint32_t fg = blink_on ? ok_green : md_with_alpha(ok_green, 64);
+
+    if (blink_on) {
+        api->fill_round_rect(ctx, cx - pw * 0.5f, cy - ph * 0.5f, pw, ph, pr, md_with_alpha(ok_green, 48));
+    }
+    api->stroke_round_rect(ctx, cx - pw * 0.5f, cy - ph * 0.5f, pw, ph, pr, 1.4f * u, fg);
+
+    float d = (float)(dir < 0 ? -1 : 1);
+    float tip_x = cx + d * 8.5f * u;
+    float base_x = cx - d * 1.5f * u;
+    float wing_y = 5.5f * u;
+    api->fill_triangle(ctx, tip_x, cy, base_x, cy - wing_y, base_x, cy + wing_y, fg);
+
+    float stem_x = (dir < 0) ? (cx - 1.5f * u) : (cx - 8.0f * u);
+    api->fill_round_rect(ctx, stem_x, cy - 2.2f * u, 9.5f * u, 4.4f * u, 1.2f * u, fg);
+}
+
+/* 顶部右侧状态/告警徽章，返回绘制后向左移动后的新右边界 cursor_x */
+static float draw_top_badge(MiniDashHostCtx *ctx, const MiniDashHostApi *api,
+                            float right_x, float cy, float min_left_x, float u,
+                            uint32_t col, const char *label) {
+    float px = 11.5f * u;
+    float tw = api->measure_text_w(ctx, px, MD_FONT_BOLD, label);
+    float bw = tw + 14.0f * u;
+    float bh = 21.0f * u;
+    float x0 = right_x - bw;
+    if (x0 <= min_left_x) {
+        return right_x;
+    }
+    api->fill_round_rect(ctx, x0, cy - bh * 0.5f, bw, bh, bh * 0.5f, md_with_alpha(col, 42));
+    api->stroke_round_rect(ctx, x0, cy - bh * 0.5f, bw, bh, bh * 0.5f, 1.2f * u, md_with_alpha(col, 210));
+    api->draw_text(ctx, x0 + bw * 0.5f, cy, px, MD_FONT_BOLD, MD_ALIGN_CENTER, 1, col, label);
+    return x0 - 6.0f * u;
+}
+
 static const char *compass_dir(int deg) {
     static const char *const DIRS[8] = {
         "北", "东北", "东", "东南", "南", "西南", "西", "西北"
@@ -573,7 +615,11 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         st->smooth_soc   = dampf(st->smooth_soc,   raw_soc,    8.0f, dt);
     }
 
-    float spin_rate = 18.0f + minf(240.0f, st->smooth_speed * 2.2f + fabsf(st->smooth_power) * 0.02f);
+    int is_charging    = (t->flags & MD_FLAG_CHARGING) != 0;
+    int is_idle_parked = (t->gear == 0) && (st->smooth_speed < 0.05f) && (fabsf(st->smooth_power) < 5.0f) && !is_charging;
+    float spin_rate = is_idle_parked
+        ? 0.0f
+        : (18.0f + minf(240.0f, st->smooth_speed * 2.2f + fabsf(st->smooth_power) * 0.02f));
     st->candy_deg = fmodf(st->candy_deg + spin_rate * dt, 360.0f);
 
     float scale_max   = maxf(40.0f, t->scale_max_kmh > 0.0f ? t->scale_max_kmh : 100.0f);
@@ -590,13 +636,29 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
     int is_boost  = st->smooth_speed >= scale_max * 0.72f;
     int ble_on    = (t->flags & MD_FLAG_BLE_CONNECTED) != 0;
     int show_tire = (t->flags & MD_FLAG_SHOW_TIRE) != 0;
+    int turn_l    = (t->flags & MD_FLAG_TURN_LEFT) != 0;
+    int turn_r    = (t->flags & MD_FLAG_TURN_RIGHT) != 0;
+    int blink_on  = ((t->now_ms / 400u) & 1u) == 0u;
+    int hi_beam   = (t->flags & MD_FLAG_HIGH_BEAM) != 0;
+    int lo_beam   = (t->flags & MD_FLAG_LOW_BEAM) != 0;
+    int stand_on  = (t->flags & MD_FLAG_SIDE_STAND) != 0;
+    int abs_err   = (t->flags & MD_FLAG_ABS_FAULT) != 0;
+    int ready_on  = (t->flags & MD_FLAG_READY) != 0;
     float low_pulse = is_low ? (0.45f + 0.55f * (0.5f + 0.5f * sinf(now_sec * 8.0f))) : 1.0f;
 
-    int force = st->need_full;
+    int force = st->need_full || ((t->flags & MD_FLAG_FORCE_REDRAW) != 0);
 
     /* ---------------- Zone 0: 顶部状态眉栏 ---------------- */
+    int has_phone = (t->flags & MD_FLAG_PHONE_VALID) != 0;
+    int has_date  = (t->date_month > 0 && t->date_day > 0);
+    uint32_t turn_vis = (uint32_t)((turn_l ? (blink_on ? 2u : 1u) : 0u)
+                                 | ((turn_r ? (blink_on ? 2u : 1u) : 0u) << 2));
+    uint32_t top_telltales = (uint32_t)(hi_beam | (lo_beam << 1) | (stand_on << 2)
+                                      | (abs_err << 3) | (is_charging << 4) | (ready_on << 5)
+                                      | (has_phone << 6) | (has_date << 7));
     uint32_t k_top = 2166136261u;
-    k_top = fnv1a_step(k_top, (uint32_t)(ble_on | ((t->flags & (MD_FLAG_RTC_VALID | MD_FLAG_PHONE_VALID | MD_FLAG_PHONE_CHG)) << 1)));
+    k_top = fnv1a_step(k_top, (uint32_t)(ble_on | ((t->flags & (MD_FLAG_RTC_VALID | MD_FLAG_PHONE_CHG)) << 1)));
+    k_top = fnv1a_step(k_top, (turn_vis << 16) | top_telltales);
     k_top = fnv1a_step(k_top, ((uint32_t)t->clock_hour << 24) | ((uint32_t)t->clock_min << 16) | ((uint32_t)t->date_month << 8) | t->date_day);
     k_top = fnv1a_step(k_top, ((uint32_t)t->weekday << 8) | t->phone_batt_pct);
     k_top = fnv1a_str(k_top, callsign);
@@ -612,6 +674,10 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         api->draw_text(ctx, L.edge_l + 54.0f * L.u, top_mid_y, 12.5f * L.u,
                        MD_FONT_BOLD, MD_ALIGN_LEFT, 1, md_with_alpha(gold, 210), callsign);
 
+        if (turn_l) {
+            draw_turn_arrow(ctx, api, L.mid_x - 84.0f * L.u, top_mid_y, -1, blink_on, L.u, ok_green);
+        }
+
         if (t->flags & MD_FLAG_RTC_VALID) {
             snprintf(buf, sizeof(buf), "%02u:%02u", (unsigned)t->clock_hour, (unsigned)t->clock_min);
         } else {
@@ -619,23 +685,42 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         }
         api->draw_text(ctx, L.mid_x, top_mid_y, 26.0f * L.u, MD_FONT_HEAVY, MD_ALIGN_CENTER, 1, white, buf);
 
-        if (t->flags & MD_FLAG_PHONE_VALID) {
+        if (turn_r) {
+            draw_turn_arrow(ctx, api, L.mid_x + 84.0f * L.u, top_mid_y, 1, blink_on, L.u, ok_green);
+        }
+
+        float cursor_x = L.edge_r;
+        float min_right_badge_x = L.mid_x + 108.0f * L.u;
+        if (has_phone) {
             snprintf(buf, sizeof(buf), "手机 %u%%%s",
                      (unsigned)t->phone_batt_pct, (t->flags & MD_FLAG_PHONE_CHG) ? "+" : "");
-        } else {
-            snprintf(buf, sizeof(buf), "手机 --");
+            api->draw_text(ctx, cursor_x, top_mid_y, 13.5f * L.u, MD_FONT_BOLD, MD_ALIGN_RIGHT, 1, slate100, buf);
+            cursor_x -= api->measure_text_w(ctx, 13.5f * L.u, MD_FONT_BOLD, buf) + 12.0f * L.u;
         }
-        api->draw_text(ctx, L.edge_r, top_mid_y, 13.5f * L.u, MD_FONT_BOLD, MD_ALIGN_RIGHT, 1, slate100, buf);
-        float phn_w = api->measure_text_w(ctx, 13.5f * L.u, MD_FONT_BOLD, buf);
-
-        if (t->date_month > 0 && t->date_day > 0) {
+        if (has_date) {
             snprintf(buf, sizeof(buf), "%02u/%02u %s",
                      (unsigned)t->date_month, (unsigned)t->date_day, weekday_cn(t->weekday));
-        } else {
-            snprintf(buf, sizeof(buf), "--/--");
+            api->draw_text(ctx, cursor_x, top_mid_y, 12.5f * L.u,
+                           MD_FONT_REGULAR, MD_ALIGN_RIGHT, 1, md_argb(133, 255, 255, 255), buf);
+            cursor_x -= api->measure_text_w(ctx, 12.5f * L.u, MD_FONT_REGULAR, buf) + 12.0f * L.u;
         }
-        api->draw_text(ctx, L.edge_r - 14.0f * L.u - phn_w, top_mid_y, 12.5f * L.u,
-                       MD_FONT_REGULAR, MD_ALIGN_RIGHT, 1, md_argb(133, 255, 255, 255), buf);
+        if (!has_phone && !has_date && ready_on) {
+            cursor_x = draw_top_badge(ctx, api, cursor_x, top_mid_y, min_right_badge_x, L.u, ok_green, "READY");
+        }
+        if (abs_err) {
+            cursor_x = draw_top_badge(ctx, api, cursor_x, top_mid_y, min_right_badge_x, L.u, alert_red, "ABS");
+        }
+        if (stand_on) {
+            cursor_x = draw_top_badge(ctx, api, cursor_x, top_mid_y, min_right_badge_x, L.u, warn_amber, "边撑");
+        }
+        if (is_charging) {
+            cursor_x = draw_top_badge(ctx, api, cursor_x, top_mid_y, min_right_badge_x, L.u, ok_green, "充电");
+        }
+        if (hi_beam) {
+            cursor_x = draw_top_badge(ctx, api, cursor_x, top_mid_y, min_right_badge_x, L.u, md_argb(255, 56, 152, 255), "远光");
+        } else if (lo_beam) {
+            cursor_x = draw_top_badge(ctx, api, cursor_x, top_mid_y, min_right_badge_x, L.u, ok_green, "近光");
+        }
 
         st->key_top = k_top;
         push_dirty(dirty_out, &dirty_count, max_dirty, rc);
@@ -650,7 +735,8 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
     k_dial = fnv1a_step(k_dial, hero_red);
     k_dial = fnv1a_step(k_dial, gold);
     k_dial = fnv1a_step(k_dial, ((uint32_t)t->gear << 16) | ((uint32_t)t->driving_mode << 8)
-                                | (uint32_t)((has_soc << 7) | (is_warn << 6) | (has_power << 5)
+                                | (uint32_t)((stand_on << 10) | (abs_err << 9) | (is_charging << 8)
+                                             | (has_soc << 7) | (is_warn << 6) | (has_power << 5)
                                              | (is_fault << 4) | (is_cruise << 3)
                                              | (is_boost << 2) | (is_regen << 1) | is_low));
 
@@ -698,7 +784,7 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         const float start_deg = 135.0f;
         const float sweep_deg = 270.0f;
         float arc_w = 15.0f * L.d_scale;
-        uint32_t active_arc_col = is_fault ? alert_red : (is_boost ? hero_red : gold);
+        uint32_t active_arc_col = (is_fault || abs_err) ? alert_red : (is_boost ? hero_red : gold);
         if (speed_ratio > 0.005f) {
             float cur_sweep = sweep_deg * speed_ratio;
             api->draw_arc(ctx, L.cx, L.cy, L.dial_r, arc_w + 10.0f * L.d_scale, start_deg, cur_sweep,
@@ -754,25 +840,37 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         api->draw_text(ctx, L.cx, L.cy + 38.0f * L.d_scale, 14.0f * L.d_scale,
                        MD_FONT_BOLD, MD_ALIGN_CENTER, 1, md_argb(133, 255, 255, 255), "km/h");
 
-        /* 档位 / 巡航 / 故障胶囊 */
+        /* 档位 / 边撑 / 充电 / 巡航 / 故障胶囊 */
         const char *gear_ch = (t->gear == 1) ? "D" : ((t->gear == 2) ? "R" : "P");
         const char *mode_cn = (t->driving_mode == 1) ? "运动"
                             : ((t->driving_mode == 2) ? "街道"
                             : ((t->driving_mode == 3) ? "助力" : "经济"));
-        if (is_fault)       snprintf(buf, sizeof(buf), "车辆故障告警");
-        else if (is_cruise) snprintf(buf, sizeof(buf), "定速巡航 · %s", gear_ch);
-        else if (t->gear == 0) snprintf(buf, sizeof(buf), "P · 驻车");
-        else                snprintf(buf, sizeof(buf), "%s · %s", gear_ch, mode_cn);
+        if (is_fault || abs_err) snprintf(buf, sizeof(buf), "车辆故障告警");
+        else if (stand_on)       snprintf(buf, sizeof(buf), "边撑未收 · P");
+        else if (is_charging)    snprintf(buf, sizeof(buf), "充电中");
+        else if (is_cruise)      snprintf(buf, sizeof(buf), "定速巡航 · %s", gear_ch);
+        else if (t->gear == 0)   snprintf(buf, sizeof(buf), "P · 驻车");
+        else                     snprintf(buf, sizeof(buf), "%s · %s", gear_ch, mode_cn);
 
         float pill_w = 128.0f * L.d_scale;
         float pill_h = 28.0f * L.d_scale;
         float pill_y = L.cy + 55.0f * L.d_scale;
         float pill_r = pill_h * 0.5f;
 
-        if (is_fault) {
+        if (is_fault || abs_err) {
             api->fill_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, alert_red);
             api->draw_text(ctx, L.cx, pill_y + pill_h * 0.5f, 13.5f * L.d_scale,
                            MD_FONT_HEAVY, MD_ALIGN_CENTER, 1, white, buf);
+        } else if (stand_on) {
+            api->fill_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, md_with_alpha(warn_amber, 56));
+            api->stroke_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, 1.5f * L.d_scale, warn_amber);
+            api->draw_text(ctx, L.cx, pill_y + pill_h * 0.5f, 13.5f * L.d_scale,
+                           MD_FONT_HEAVY, MD_ALIGN_CENTER, 1, warn_amber, buf);
+        } else if (is_charging) {
+            api->fill_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, md_with_alpha(ok_green, 56));
+            api->stroke_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, 1.5f * L.d_scale, ok_green);
+            api->draw_text(ctx, L.cx, pill_y + pill_h * 0.5f, 13.5f * L.d_scale,
+                           MD_FONT_HEAVY, MD_ALIGN_CENTER, 1, ok_green, buf);
         } else if (is_cruise) {
             api->fill_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, md_with_alpha(regen_cyan, 56));
             api->stroke_round_rect(ctx, L.cx - pill_w * 0.5f, pill_y, pill_w, pill_h, pill_r, 1.5f * L.d_scale, regen_cyan);
@@ -943,12 +1041,17 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
     }
 
     /* ---------------- Zone 5: 右下双轮胎压 / 姿态卡片 ---------------- */
+    int lean_ok = ((t->flags & MD_FLAG_LEAN_VALID) != 0) || (fabsf(t->lean_deg) > 0.05f);
+    int ctrl_ok = (((t->flags & MD_FLAG_CTRL_TEMP_VALID) != 0) || (t->controller_temp_c != 0))
+               && (t->controller_temp_c > -80);
     uint32_t k_tpms = 2166136261u;
-    k_tpms = fnv1a_step(k_tpms, (uint32_t)(show_tire | ((t->flags & (MD_FLAG_TPMS_F_VALID | MD_FLAG_TPMS_R_VALID)) << 1)));
+    k_tpms = fnv1a_step(k_tpms, (uint32_t)(show_tire | ((t->flags & (MD_FLAG_TPMS_F_VALID | MD_FLAG_TPMS_R_VALID)) << 1)
+                                           | (lean_ok << 6) | (ctrl_ok << 7)));
     k_tpms = fnv1a_step(k_tpms, (uint32_t)(int)floorf(t->front_bar * 10.0f + 0.5f));
     k_tpms = fnv1a_step(k_tpms, (uint32_t)(int)floorf(t->rear_bar * 10.0f + 0.5f));
     k_tpms = fnv1a_step(k_tpms, (uint32_t)((t->front_temp_c << 16) ^ t->rear_temp_c));
-    k_tpms = fnv1a_step(k_tpms, (uint32_t)(((int)floorf(fabsf(t->lean_deg) + 0.5f) << 16) ^ t->controller_temp_c));
+    k_tpms = fnv1a_step(k_tpms, (uint32_t)(((lean_ok ? (int)floorf(fabsf(t->lean_deg) + 0.5f) : -1) << 16)
+                                           ^ (ctrl_ok ? t->controller_temp_c : -999)));
 
     if (force || k_tpms != st->key_tpms) {
         MiniDashRect rc = make_clamped_rect(L.right_x + 4.0f, L.p_card_y + 4.0f,
@@ -1004,12 +1107,14 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
                            MD_FONT_BOLD, MD_ALIGN_LEFT, 0, md_argb(148, 255, 255, 255), "骑行姿态与控制器");
             api->draw_text(ctx, L.right_x + L.r_pad, L.p_card_y + L.bot_card_h * 0.30f, maxf(10.0f, 12.0f * L.u),
                            MD_FONT_REGULAR, MD_ALIGN_LEFT, 0, md_argb(133, 255, 255, 255), "倾角");
-            snprintf(buf, sizeof(buf), "%d°", (int)floorf(fabsf(t->lean_deg) + 0.5f));
+            if (lean_ok) snprintf(buf, sizeof(buf), "%d°", (int)floorf(fabsf(t->lean_deg) + 0.5f));
+            else         snprintf(buf, sizeof(buf), "--°");
             api->draw_text(ctx, L.right_x + L.r_pad, L.p_card_y + L.bot_card_h * 0.44f, sub_px,
                            MD_FONT_HEAVY, MD_ALIGN_LEFT, 0, white, buf);
             api->draw_text(ctx, L.right_x + L.right_w * 0.5f + 10.0f * L.r_scale, L.p_card_y + L.bot_card_h * 0.30f,
                            maxf(10.0f, 12.0f * L.u), MD_FONT_REGULAR, MD_ALIGN_LEFT, 0, md_argb(133, 255, 255, 255), "电控温度");
-            snprintf(buf, sizeof(buf), "%d°C", (int)t->controller_temp_c);
+            if (ctrl_ok) snprintf(buf, sizeof(buf), "%d°C", (int)t->controller_temp_c);
+            else         snprintf(buf, sizeof(buf), "--°C");
             api->draw_text(ctx, L.right_x + L.right_w * 0.5f + 10.0f * L.r_scale, L.p_card_y + L.bot_card_h * 0.44f,
                            sub_px, MD_FONT_HEAVY, MD_ALIGN_LEFT, 0, white, buf);
         }
@@ -1019,10 +1124,17 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
     }
 
     /* ---------------- Zone 6: 底部车况通栏 ---------------- */
+    int m_temp_ok = (t->motor_temp_c > -80);
+    int b_temp_ok = (t->batt_temp_c > -39.5f);
+    int vdiff_ok  = ((t->flags & MD_FLAG_VDIFF_VALID) != 0) || (t->batt_vdiff_v > 0.0005f);
+    int m_temp_q  = m_temp_ok ? t->motor_temp_c : -999;
+    int b_temp_q  = b_temp_ok ? (int)floorf(t->batt_temp_c + 0.5f) : -999;
+    int vdiff_q   = vdiff_ok  ? (int)floorf(t->batt_vdiff_v * 1000.0f + 0.5f) : -1;
+
     uint32_t k_bot = 2166136261u;
     k_bot = fnv1a_step(k_bot, (uint32_t)(int)floorf(t->odo_km + 0.5f));
-    k_bot = fnv1a_step(k_bot, (uint32_t)((t->motor_temp_c << 16) ^ (int)floorf(t->batt_temp_c + 0.5f)));
-    k_bot = fnv1a_step(k_bot, (uint32_t)(int)floorf(t->batt_vdiff_v * 1000.0f + 0.5f));
+    k_bot = fnv1a_step(k_bot, (uint32_t)(((m_temp_q + 200) << 16) ^ (b_temp_q + 200)));
+    k_bot = fnv1a_step(k_bot, (uint32_t)vdiff_q ^ (uint32_t)((m_temp_ok << 24) | (b_temp_ok << 25) | (vdiff_ok << 26)));
     k_bot = fnv1a_step(k_bot, (uint32_t)((t->flags & MD_FLAG_HDG_VALID) ? t->heading_deg : -1));
 
     if (force || k_bot != st->key_bot) {
@@ -1034,10 +1146,15 @@ static int ggbond_render_dynamic(void *state_ptr, MiniDashHostCtx *ctx,
         api->draw_text(ctx, L.edge_l, foot_y, 13.5f * L.u, MD_FONT_BOLD, MD_ALIGN_LEFT, 1,
                        md_argb(191, 255, 255, 255), buf);
 
-        snprintf(buf, sizeof(buf), "电机 %d°C     电池 %d°C     压差 %d mV",
-                 (int)t->motor_temp_c,
-                 (int)floorf(t->batt_temp_c + 0.5f),
-                 (int)floorf(t->batt_vdiff_v * 1000.0f + 0.5f));
+        char m_str[20], b_str[20], v_str[20];
+        if (m_temp_ok) snprintf(m_str, sizeof(m_str), "%d°C", (int)t->motor_temp_c);
+        else           snprintf(m_str, sizeof(m_str), "--°C");
+        if (b_temp_ok) snprintf(b_str, sizeof(b_str), "%d°C", (int)floorf(t->batt_temp_c + 0.5f));
+        else           snprintf(b_str, sizeof(b_str), "--°C");
+        if (vdiff_ok)  snprintf(v_str, sizeof(v_str), "%d mV", vdiff_q);
+        else           snprintf(v_str, sizeof(v_str), "--");
+
+        snprintf(buf, sizeof(buf), "电机 %s     电池 %s     压差 %s", m_str, b_str, v_str);
         api->draw_text(ctx, L.mid_x, foot_y, 13.5f * L.u, MD_FONT_REGULAR, MD_ALIGN_CENTER, 1,
                        md_argb(158, 255, 255, 255), buf);
 

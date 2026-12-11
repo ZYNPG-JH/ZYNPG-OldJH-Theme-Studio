@@ -39,7 +39,7 @@ Open-source **Theme Studio**, **Schema v2/v3/v4 (`custom_canvas` + 5-Page Intera
   - `themes/cinema_50/`：**50** 套知名动画与电影主题
   - 全量索引与 MD5/SHA256 清单：[themes/catalog.json](themes/catalog.json)
 - **Android 手机端推包客户端 (`android_theme_pusher`)**：零 Gradle 轻量级 Java 工程，支持 Wi-Fi SoftAP 直连 `:10950` 推送 `.ztheme`。
-- **实验性原生 C 插件原型 (`plugins/ggbond_c/`, PR #1)**：零堆分配纯 C99 `layout.so` 原型（`minidash_plugin_abi.h` + `theme_ggbond.c`），面向桌面 `ctypes` 预览与原生插件 ABI 探索；与当前生产可用的 **Schema v3 `custom_canvas` 声明式安全引擎** 区分，车机固件 `dlopen` 宿主及签名/开发者准入校验尚待后续版本完善。
+- **原生 C99 主题 (`themes/ggbond_c/`、`themes/ktm_h88_c/`)**：零堆分配纯 C99 `layout.so` 原生主题（ABI v2，静态层预烘焙 + 脏矩形增量刷新 + Ed25519 签名打包），面向需要极高绘图自由度或原生算力的主题；与当前生产可用的 **Schema v3 / v4 `custom_canvas` 声明式安全引擎** 互补。
 
 ---
 
@@ -95,13 +95,15 @@ ZYNPG-OldJH-Theme-Studio/
 │   ├── schema_v3_canvas_reference.json # 参考 schema_v3 custom_canvas 模板
 │   └── schema_v3_mecha_reference.json  # 参考 schema_v3.1 canvas_mecha 模板
 ├── presets/                      # 9 套预设 V4 .ztheme 包（含 canvas_mecha 与 canvas_horizon）
-├── themes/                       # 全量 90 套扩展 V4 .ztheme 主题与 catalog.json 索引
-│   ├── catalog.json              # 99 套全量主题元数据、MD5/SHA256 与路径清单
+├── themes/                       # 扩展 V4 .ztheme 主题与原生 C99 .so 主题
+│   ├── catalog.json              # 全量主题元数据、MD5/SHA256 与路径清单
 │   ├── story_20/                 # 20 套原创故事主题
 │   ├── legacy_20/                # 20 套经典延展主题
-│   └── cinema_50/                # 50 套知名动画与电影主题
+│   ├── cinema_50/                # 50 套知名动画与电影主题
+│   ├── community/                # 社区 V4 custom_canvas 主题（含 ktm_h88.ztheme）
+│   ├── ggbond_c/                 # 零堆分配 C99 原生 .so 主题：猪猪侠 · 五灵超星
+│   └── ktm_h88_c/                # 零堆分配 C99 原生 .so 主题：KTM H88 / 990 RC R（含签名 .ztheme 产物）
 ├── previews/                     # 预设布局、AE4 实机 V4 交互/状态蒙太奇与开机动画预览 PNG
-├── plugins/ggbond_c/             # [实验性原型] 零堆分配 C99 原生 .so 布局插件示例
 └── LICENSE                       # MIT License
 ```
 

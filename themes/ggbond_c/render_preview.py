@@ -41,6 +41,15 @@ MD_FLAG_HDG_VALID = 1 << 12
 MD_FLAG_RTC_VALID = 1 << 13
 MD_FLAG_POWER_VALID = 1 << 14
 MD_FLAG_SHOW_TIRE = 1 << 15
+MD_FLAG_FORCE_REDRAW = 1 << 16
+MD_FLAG_HIGH_BEAM = 1 << 17
+MD_FLAG_LOW_BEAM = 1 << 18
+MD_FLAG_SIDE_STAND = 1 << 19
+MD_FLAG_ABS_FAULT = 1 << 20
+MD_FLAG_READY = 1 << 21
+MD_FLAG_VDIFF_VALID = 1 << 22
+MD_FLAG_CTRL_TEMP_VALID = 1 << 23
+MD_FLAG_LEAN_VALID = 1 << 24
 
 
 class MiniDashRect(ct.Structure):
@@ -540,7 +549,7 @@ def verify_incremental_equivalence(plugin: MiniDashThemePlugin, hero_path: Path 
     if plugin.on_init(state_full, None, ct.byref(api_full)) != 0:
         raise AssertionError("on_init failed on valid host_full")
 
-    # Multi-frame stress scenarios: boost redline -> 0 stop -> regen + SOC 36% -> SOC 34% amber -> low SOC 18% cruise -> fault + lean
+    # Multi-frame stress scenarios: boost redline -> 0 stop -> regen -> low SOC -> fault -> cold sentinel -> turn signals
     scenarios = [
         ("boost_95",      dict(speed_kmh=95.0, power_w=4200, soc_pct=84, gear=1, driving_mode=1)),
         ("stop_0",        dict(speed_kmh=0.0,  power_w=0,    soc_pct=84, gear=0, driving_mode=0)),
@@ -548,6 +557,10 @@ def verify_incremental_equivalence(plugin: MiniDashThemePlugin, hero_path: Path 
         ("regen_82_s34",  dict(speed_kmh=82.0, power_w=-950, soc_pct=34, gear=1, driving_mode=1)),
         ("low18_cruise",  dict(speed_kmh=18.0, power_w=600,  soc_pct=18, gear=1, driving_mode=0, extra_flags=MD_FLAG_CRUISE)),
         ("fault_no_tpms", dict(speed_kmh=0.0,  power_w=0,    soc_pct=18, gear=0, driving_mode=0, extra_flags=MD_FLAG_FAULT, drop_flags=MD_FLAG_SHOW_TIRE)),
+        ("cold_sentinel", dict(speed_kmh=0.0,  power_w=0,    soc_pct=62, gear=0, driving_mode=0, motor_temp_c=-99, batt_temp_c=-99.0, batt_vdiff_v=0.0, date_month=0, date_day=0, extra_flags=MD_FLAG_READY, drop_flags=MD_FLAG_PHONE_VALID | MD_FLAG_SHOW_TIRE)),
+        ("turn_l_on",     dict(speed_kmh=42.0, power_w=1400, soc_pct=62, gear=1, driving_mode=1, now_ms=2400, motor_temp_c=35, batt_temp_c=24.0, batt_vdiff_v=0.012, date_month=0, date_day=0, extra_flags=MD_FLAG_TURN_LEFT | MD_FLAG_HIGH_BEAM | MD_FLAG_READY, drop_flags=MD_FLAG_PHONE_VALID)),
+        ("turn_l_off",    dict(speed_kmh=42.0, power_w=1400, soc_pct=62, gear=1, driving_mode=1, now_ms=2800, motor_temp_c=35, batt_temp_c=24.0, batt_vdiff_v=0.012, date_month=0, date_day=0, extra_flags=MD_FLAG_TURN_LEFT | MD_FLAG_HIGH_BEAM | MD_FLAG_READY, drop_flags=MD_FLAG_PHONE_VALID)),
+        ("turn_r_stand",  dict(speed_kmh=0.0,  power_w=0,    soc_pct=62, gear=0, driving_mode=0, now_ms=3200, motor_temp_c=35, batt_temp_c=24.0, batt_vdiff_v=0.012, date_month=0, date_day=0, extra_flags=MD_FLAG_TURN_RIGHT | MD_FLAG_SIDE_STAND, drop_flags=MD_FLAG_PHONE_VALID)),
     ]
 
     t = make_base_telemetry()
@@ -558,13 +571,18 @@ def verify_incremental_equivalence(plugin: MiniDashThemePlugin, hero_path: Path 
     host_inc.static_img = host_inc.img.copy()
 
     for idx, (label, cfg) in enumerate(scenarios):
-        t.now_ms += 160
+        t.now_ms = cfg.get("now_ms", t.now_ms + 160)
         t.dt_ms = 160
         t.speed_kmh = cfg["speed_kmh"]
         t.power_w = cfg["power_w"]
         t.soc_pct = cfg["soc_pct"]
         t.gear = cfg["gear"]
         t.driving_mode = cfg["driving_mode"]
+        t.motor_temp_c = cfg.get("motor_temp_c", 48)
+        t.batt_temp_c = cfg.get("batt_temp_c", 32.0)
+        t.batt_vdiff_v = cfg.get("batt_vdiff_v", 0.014)
+        t.date_month = cfg.get("date_month", 12)
+        t.date_day = cfg.get("date_day", 7)
         t.flags = (base_flags | cfg.get("extra_flags", 0)) & ~cfg.get("drop_flags", 0)
 
         n_dirty = plugin.on_render_dynamic(state_inc, None, ct.byref(api_inc), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
@@ -588,6 +606,40 @@ def verify_incremental_equivalence(plugin: MiniDashThemePlugin, hero_path: Path 
                 f"Frame #{idx} ({label}) incremental vs full mismatch: {diff_px} pixels differ (first at {first_xy})"
             )
         print(f"[PASS] Frame #{idx} ({label:<14}): dirty={n_dirty}, 0 pixel diffs")
+
+    # P-gear stationary convergence check (dirty == 0)
+    t = make_base_telemetry()
+    t.speed_kmh = 0.0
+    t.power_w = 0
+    t.gear = 0
+    t.driving_mode = 0
+    t.flags = base_flags & ~MD_FLAG_CHARGING
+    for _ in range(12):
+        t.now_ms += 160
+        t.dt_ms = 160
+        plugin.on_render_dynamic(state_inc, None, ct.byref(api_inc), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
+        plugin.on_render(state_full, None, ct.byref(api_full), ct.byref(t))
+    t.now_ms += 16
+    t.dt_ms = 16
+    n_idle = plugin.on_render_dynamic(state_inc, None, ct.byref(api_inc), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
+    plugin.on_render(state_full, None, ct.byref(api_full), ct.byref(t))
+    if n_idle != 0:
+        raise AssertionError(f"P-gear idle expected dirty=0, got {n_idle}")
+    print(f"[PASS] P-gear idle: dirty={n_idle} (stationary lollipop stopped)")
+
+    # MD_FLAG_FORCE_REDRAW check: corrupt Zone 1 & Zone 2, then repaint without on_render_static
+    ss = host_inc.ss
+    host_inc.draw.rectangle([380 * ss, 180 * ss, 640 * ss, 360 * ss], fill=(255, 0, 255, 255))
+    host_inc.draw.rectangle([40 * ss, 120 * ss, 240 * ss, 220 * ss], fill=(255, 0, 255, 255))
+    t.now_ms += 16
+    t.dt_ms = 16
+    t.flags |= MD_FLAG_FORCE_REDRAW
+    n_force = plugin.on_render_dynamic(state_inc, None, ct.byref(api_inc), ct.byref(t), dirty, MINIDASH_MAX_DIRTY_RECTS)
+    plugin.on_render(state_full, None, ct.byref(api_full), ct.byref(t))
+    if n_force != 7 or host_inc.img.tobytes() != host_full.img.tobytes():
+        raise AssertionError(f"MD_FLAG_FORCE_REDRAW failed: n_force={n_force}, parity={host_inc.img.tobytes() == host_full.img.tobytes()}")
+    print(f"[PASS] FORCE_REDRAW: dirty={n_force}, 0 pixel diffs")
+    t.flags &= ~MD_FLAG_FORCE_REDRAW
 
 
 def main() -> int:

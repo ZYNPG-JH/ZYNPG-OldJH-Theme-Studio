@@ -61,8 +61,17 @@ static inline uint8_t md_quantize_font_tier(float px) {
 #define MD_FLAG_PHONE_VALID   (1u << 11)
 #define MD_FLAG_HDG_VALID     (1u << 12)
 #define MD_FLAG_RTC_VALID     (1u << 13)
-#define MD_FLAG_POWER_VALID   (1u << 14)
-#define MD_FLAG_SHOW_TIRE     (1u << 15)
+#define MD_FLAG_POWER_VALID     (1u << 14)
+#define MD_FLAG_SHOW_TIRE       (1u << 15)
+#define MD_FLAG_FORCE_REDRAW    (1u << 16) /* Host requests full dynamic restore+repaint (e.g. menu return / toast clear) */
+#define MD_FLAG_HIGH_BEAM       (1u << 17)
+#define MD_FLAG_LOW_BEAM        (1u << 18)
+#define MD_FLAG_SIDE_STAND      (1u << 19)
+#define MD_FLAG_ABS_FAULT       (1u << 20)
+#define MD_FLAG_READY           (1u << 21)
+#define MD_FLAG_VDIFF_VALID     (1u << 22)
+#define MD_FLAG_CTRL_TEMP_VALID (1u << 23)
+#define MD_FLAG_LEAN_VALID      (1u << 24)
 
 /* ARGB8888 color helper */
 static inline uint32_t md_argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
@@ -117,7 +126,7 @@ typedef struct {
     int32_t  heading_deg;
     uint8_t  phone_batt_pct;
     uint8_t  gear;            /* 0=P, 1=D, 2=R */
-    uint8_t  driving_mode;    /* 0=ECO, 1=SPORT, 2=STREET, 3=ASSIST */
+    uint8_t  driving_mode;    /* 0=eco, 1=sport, 2=street（标准三档）; 3=ASSIST 不属于标准档位 */
     uint8_t  clock_hour;
     uint8_t  clock_min;
     uint8_t  date_month;
@@ -194,6 +203,28 @@ typedef struct {
      */
     void (*restore_static_rect)(MiniDashHostCtx *ctx,
                                 int16_t x, int16_t y, int16_t w, int16_t h);
+
+    /*
+     * Extended ABI v2.1 primitives (appended backwards-compatibly; check
+     * struct_size >= sizeof(MiniDashHostApi) and non-NULL pointer before calling):
+     * - set_clip_rect: restricts subsequent drawing to [x, x+w) x [y, y+h);
+     *                  pass w <= 0 or h <= 0 to reset clip to full screen.
+     * - draw_sprite_rect: draws pre-decoded assets/<name>.png into (x, y, w, h)
+     *                     with global alpha (0..255) and optional center rotation (deg).
+     * - fill_grad_v: vertical linear gradient rounded rectangle.
+     * - draw_elliptical_glow: soft elliptical radial glow, optionally rotated by rot_deg.
+     */
+    void (*set_clip_rect)(MiniDashHostCtx *ctx,
+                          int16_t x, int16_t y, int16_t w, int16_t h);
+    void (*draw_sprite_rect)(MiniDashHostCtx *ctx, int32_t sprite_id,
+                             float x, float y, float w, float h,
+                             uint8_t alpha, float rot_deg);
+    void (*fill_grad_v)(MiniDashHostCtx *ctx,
+                        float x, float y, float w, float h, float r,
+                        uint32_t c_top, uint32_t c_bot);
+    void (*draw_elliptical_glow)(MiniDashHostCtx *ctx,
+                                 float cx, float cy, float rx, float ry,
+                                 float rot_deg, uint32_t inner_argb);
 } MiniDashHostApi;
 
 /* Plugin descriptor returned by minidash_theme_entry() */
