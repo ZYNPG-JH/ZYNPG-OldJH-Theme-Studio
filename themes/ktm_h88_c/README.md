@@ -1,6 +1,10 @@
-# `ktm_h88_c` — KTM H88 · KISKA 竞速座舱 v1.0.5（纯 C99 `layout.so` 原生主题 · ABI v2）
+# `ktm_h88_c` — KTM H88 · KISKA 竞速座舱 v1.0.5（纯 C99 `layout.so` 原生主题 · 实验性 ABI v2.1）
 
-基于 [`zeewho-labs/themes/themes/com.zeewho.style.ktm-h88`](https://github.com/zeewho-labs/themes/tree/main/themes/com.zeewho.style.ktm-h88)（v1.0.5）移植的 AE5i MiniDash v4 原生 C99 动态库主题（ABI v2 `0x00020001`）：**零 `malloc`/`free`、零第三方图形库、静态层预烘焙 + 8 无重叠分区脏矩形增量刷新 + 全屏模式切换写实动画引擎**。
+> [!NOTE]
+> - **实验性原生插件（`native_plugin`）**：本目录面向实验性原生 C 宿主与 ABI v2.1 验证；当前 AE4 / AE5 量产固件使用 Schema v4 `custom_canvas` 引擎，如需直接刷入现网车机，请使用已通过 AE4 台架实测的 [`../community/ktm_h88.ztheme`](../community/ktm_h88.ztheme)。
+> - **测试签名说明**：`dist/*_signed.ztheme` 默认使用 RFC 8032 测试向量 1 的开发种子（`9d61b19d...`）签名，仅供宿主验签流程联调，非量产固件授权密钥。
+
+基于 [`zeewho-labs/themes/themes/com.zeewho.style.ktm-h88`](https://github.com/zeewho-labs/themes/tree/main/themes/com.zeewho.style.ktm-h88)（v1.0.5）移植的 MiniDash 原生 C99 动态库主题（ABI v2.1 `0x00020001`）：**零 `malloc`/`free`、零第三方图形库、静态层预烘焙 + 8 无重叠分区脏矩形增量刷新 + 全屏模式切换写实动画引擎**。
 
 ![preview](preview.png)
 

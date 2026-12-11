@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "themes/ggbond_c/**"
+      - "themes/common/**"
       - ".github/workflows/build-ggbond-theme.yml"
   pull_request:
     paths:
       - "themes/ggbond_c/**"
+      - "themes/common/**"
       - ".github/workflows/build-ggbond-theme.yml"
   workflow_dispatch:
 
