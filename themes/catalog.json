@@ -1,12 +1,13 @@
 {
   "schema_version": 4,
   "interactive_pages": 5,
-  "total": 99,
+  "total": 100,
   "families": {
     "preset_9": 9,
     "story_20": 20,
     "legacy_20": 20,
-    "cinema_50": 50
+    "cinema_50": 50,
+    "community": 1
   },
   "items": [
     {
@@ -1196,6 +1197,18 @@
       "size_bytes": 1911949,
       "md5": "565c4c7f62be2a29487964b52de16b98",
       "sha256": "7b7dd832f4f727dd4d2e51ed37216371930a5e3391cf09bdc73c764c1bec4d91"
+    },
+    {
+      "id": "ktm_h88",
+      "name": "KTM H88 · KISKA 竞速座舱",
+      "family": "community",
+      "layout": "custom_canvas",
+      "schema_version": 4,
+      "fx_style": "blades",
+      "path": "themes/community/ktm_h88.ztheme",
+      "size_bytes": 1188393,
+      "md5": "3744434e203f24c2bab837095ca29381",
+      "sha256": "a1411e6758597421a3f39a10e5bb48215fd7be9580b51f1148dc08bd0cd27103"
     }
   ]
 }
