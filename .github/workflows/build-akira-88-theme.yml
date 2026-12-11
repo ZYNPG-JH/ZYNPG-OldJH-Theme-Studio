@@ -1,0 +1,141 @@
+name: Build Akira 88 C Theme (.so)
+
+on:
+  push:
+    paths:
+      - "themes/akira_88_c/**"
+      - "themes/common/**"
+      - ".github/workflows/build-akira-88-theme.yml"
+  pull_request:
+    paths:
+      - "themes/akira_88_c/**"
+      - "themes/common/**"
+      - ".github/workflows/build-akira-88-theme.yml"
+  workflow_dispatch:
+
+env:
+  ARM_TC_NAME: gcc-arm-9.2-2019.12-x86_64-arm-none-linux-gnueabihf
+  ARM_TC_URL: https://developer.arm.com/-/media/Files/downloads/gnu-a/9.2-2019.12/binrel/gcc-arm-9.2-2019.12-x86_64-arm-none-linux-gnueabihf.tar.xz
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install native GCC and xz-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc \
+            xz-utils
+
+      - name: Cache Arm GNU Toolchain 9.2 (arm-none-linux-gnueabihf)
+        id: cache-arm-tc
+        uses: actions/cache@v4
+        with:
+          path: /tmp/${{ env.ARM_TC_NAME }}
+          key: arm-tc-${{ env.ARM_TC_NAME }}
+
+      - name: Download Arm GNU Toolchain 9.2 (GLIBC <= 2.30 compatible)
+        if: steps.cache-arm-tc.outputs.cache-hit != 'true'
+        run: |
+          curl -fSL "${ARM_TC_URL}" -o /tmp/arm-tc.tar.xz
+          tar -xf /tmp/arm-tc.tar.xz -C /tmp
+          rm -f /tmp/arm-tc.tar.xz
+
+      - name: Native compile (-Wall -Wextra -Werror) & charset sync check
+        run: |
+          gcc -std=c99 -Os -fPIC -fvisibility=hidden -shared \
+            -Wall -Wextra -Werror \
+            -Ithemes/akira_88_c \
+            themes/akira_88_c/theme_akira_88.c -lm -o /tmp/layout_akira_88_x64.so
+          test -s /tmp/layout_akira_88_x64.so
+
+          python3 - <<'PY'
+          import pathlib, re, sys
+          src = pathlib.Path("themes/akira_88_c/theme_akira_88.c").read_text(encoding="utf-8")
+          no_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
+          strings = re.findall(r'"((?:\\.|[^"\\])*)"', no_comments)
+          actual = "".join(sorted({ch for s in strings for ch in s if "\u4e00" <= ch <= "\u9fff"}))
+          expected = pathlib.Path("themes/akira_88_c/charset_zh.txt").read_text(encoding="utf-8").strip()
+          if actual != expected:
+              print(f"ERROR: charset_zh.txt mismatch!\nactual  ({len(actual)}): {actual}\nexpected({len(expected)}): {expected}")
+              sys.exit(1)
+          print(f"[OK] charset_zh.txt synced ({len(actual)} CJK chars)")
+          PY
+
+      - name: Cross-compile SPHE8368-U Cortex-A7 hardfp .so & enforce ELF/GLIBC/zero-heap gates
+        run: |
+          mkdir -p dist_themes
+          TC="/tmp/${{ env.ARM_TC_NAME }}/bin/arm-none-linux-gnueabihf"
+          OUT="dist_themes/layout_akira_88_armhf.so"
+
+          "${TC}-gcc" \
+            -mcpu=cortex-a7 -mthumb -mfpu=neon -mfloat-abi=hard \
+            -std=c99 -Os -fPIC -fvisibility=hidden -shared \
+            -Wall -Wextra -Werror \
+            -Ithemes/akira_88_c \
+            themes/akira_88_c/theme_akira_88.c -lm -o "$OUT"
+          "${TC}-strip" --strip-unneeded "$OUT"
+          "${TC}-size" "$OUT"
+          ls -lh "$OUT"
+
+          SO_BYTES=$(wc -c < "$OUT")
+          if [ "$SO_BYTES" -gt 98304 ]; then
+            echo "ERROR: $OUT ($SO_BYTES B) exceeds 96 KiB P0 NVM limit"
+            exit 1
+          fi
+
+          echo "=== ELF header flags ==="
+          "${TC}-readelf" -h "$OUT"
+          if ! "${TC}-readelf" -h "$OUT" | grep -iq "0x5000400"; then
+            echo "ERROR: ELF flags do not contain 0x5000400"
+            exit 1
+          fi
+
+          echo "=== DT_NEEDED whitelist ==="
+          "${TC}-readelf" -d "$OUT"
+          "${TC}-readelf" -d "$OUT" | python3 - <<'PY'
+          import re, sys
+          needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", sys.stdin.read())
+          allowed = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "ld-linux-armhf.so.3"}
+          bad = [x for x in needed if x not in allowed]
+          if bad:
+              print("ERROR: disallowed DT_NEEDED:", bad)
+              sys.exit(1)
+          print("[OK] DT_NEEDED:", needed)
+          PY
+
+          echo "=== Exported & undefined dynamic symbols ==="
+          if ! "${TC}-nm" -D --defined-only "$OUT" | grep -q "minidash_theme_entry"; then
+            echo "ERROR: missing minidash_theme_entry export"
+            exit 1
+          fi
+          "${TC}-nm" -D -u "$OUT"
+          if "${TC}-nm" -D -u "$OUT" | grep -Eq '\b(malloc|calloc|realloc|free|aligned_alloc|posix_memalign|dlopen|dlsym|fork|vfork|system|popen|execve|execl)\b'; then
+            echo "ERROR: forbidden heap or exec symbol detected in $OUT"
+            exit 1
+          fi
+
+          echo "=== ELF symbol version requirements (GLIBC <= 2.30 gate) ==="
+          "${TC}-readelf" -V "$OUT"
+          "${TC}-readelf" -V "$OUT" | python3 - <<'PY'
+          import re, sys
+          text = sys.stdin.read()
+          vers = sorted(set(re.findall(r"GLIBC_(\d+)\.(\d+)", text)), key=lambda x: (int(x[0]), int(x[1])))
+          print("Detected GLIBC versions:", [f"GLIBC_{a}.{b}" for a, b in vers])
+          bad = [f"GLIBC_{a}.{b}" for a, b in vers if (int(a), int(b)) > (2, 30)]
+          if bad:
+              print("ERROR: exceeds SPHE8368-U GLIBC <= 2.30 ceiling:", bad)
+              sys.exit(1)
+          print("[OK] GLIBC <= 2.30 gate passed")
+          PY
+
+      - name: Upload ARM Cortex-A7 .so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: akira-88-c-theme-armhf-so
+          path: |
+            dist_themes/layout_akira_88_armhf.so

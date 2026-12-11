@@ -39,7 +39,7 @@ Open-source **Theme Studio**, **Schema v2/v3/v4 (`custom_canvas` + 5-Page Intera
   - `themes/cinema_50/`：**50** 套知名动画与电影主题
   - 全量索引与 MD5/SHA256 清单：[themes/catalog.json](themes/catalog.json)
 - **Android 手机端推包客户端 (`android_theme_pusher`)**：零 Gradle 轻量级 Java 工程，支持 Wi-Fi SoftAP 直连 `:10950` 推送 `.ztheme`。
-- **原生 C99 主题原型（实验性，`themes/ggbond_c/`、`themes/ktm_h88_c/`）**：零堆分配纯 C99 `layout.so` 原生插件（统一由 `themes/common/minidash_plugin_abi.h` 定义 ABI v2.1，含静态层预烘焙 + 脏矩形增量刷新 + Ed25519 测试签名打包）；与当前生产可用的 **Schema v4 `custom_canvas` 声明式安全引擎** 区分，现网 AE4 / AE5 量产固件目前默认使用 `custom_canvas`，机载 `dlopen` 宿主与生产签名准入校验尚未在生产固件启用（生产可用版 KTM 主题请使用已通过 AE4 台架实测的 [`themes/community/ktm_h88.ztheme`](themes/community/ktm_h88.ztheme)）。
+- **原生 C99 主题原型（实验性，`themes/ggbond_c/`、`themes/ktm_h88_c/`、`themes/akira_88_c/`、`themes/lexus_is_c/`、`themes/li_halo_c/`）**：零堆分配纯 C99 `layout.so` 原生插件（统一由 `themes/common/minidash_plugin_abi.h` 定义 ABI v2.1，含静态层预烘焙 + 脏矩形增量刷新 + Ed25519 测试签名打包）；与当前生产可用的 **Schema v4 `custom_canvas` 声明式安全引擎** 区分，现网 AE4 / AE5 量产固件目前默认使用 `custom_canvas`，机载 `dlopen` 宿主与生产签名准入校验尚未在生产固件启用（生产可用版 KTM 主题请使用已通过 AE4 台架实测的 [`themes/community/ktm_h88.ztheme`](themes/community/ktm_h88.ztheme)）。
 
 ---
 
@@ -103,7 +103,10 @@ ZYNPG-OldJH-Theme-Studio/
 │   ├── cinema_50/                # 50 套知名动画与电影主题
 │   ├── community/                # 生产可用社区 V4 custom_canvas 主题（含 AE4 实测 ktm_h88.ztheme）
 │   ├── ggbond_c/                 # [实验性] 零堆分配 C99 原生 .so 主题：猪猪侠 · 五灵超星
-│   └── ktm_h88_c/                # [实验性] 零堆分配 C99 原生 .so 主题：KTM H88 / 990 RC R
+│   ├── ktm_h88_c/                # [实验性] 零堆分配 C99 原生 .so 主题：KTM H88 / 990 RC R
+│   ├── akira_88_c/               # [实验性] 零堆分配 C99 原生 .so 主题：阿基拉 1988 · 曜红光轨
+│   ├── lexus_is_c/               # [实验性] 零堆分配 C99 原生 .so 主题：雷克萨斯 IS · 机械滑移表盘
+│   └── li_halo_c/                # [实验性] 零堆分配 C99 原生 .so 主题：理想星环 · 曜石鎏金
 ├── previews/                     # 预设布局、AE4 实机 V4 交互/状态蒙太奇与开机动画预览 PNG
 └── LICENSE                       # MIT License
 ```
