@@ -11,6 +11,10 @@ on:
       - ".github/workflows/build-ggbond-plugin.yml"
   workflow_dispatch:
 
+env:
+  ARM_TC_NAME: gcc-arm-9.2-2019.12-x86_64-arm-none-linux-gnueabihf
+  ARM_TC_URL: https://developer.arm.com/-/media/Files/downloads/gnu-a/9.2-2019.12/binrel/gcc-arm-9.2-2019.12-x86_64-arm-none-linux-gnueabihf.tar.xz
+
 jobs:
   build-and-verify:
     runs-on: ubuntu-latest
@@ -18,55 +22,92 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install ARM cross toolchains and Pillow
+      - name: Install native GCC, Pillow, and xz-utils
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc \
-            gcc-arm-linux-gnueabihf \
-            gcc-arm-linux-gnueabi \
-            python3-pil
+            python3-pil \
+            xz-utils
 
-      - name: Native compile & preview smoke test (x86_64)
+      - name: Cache Arm GNU Toolchain 9.2 (arm-none-linux-gnueabihf)
+        id: cache-arm-tc
+        uses: actions/cache@v4
+        with:
+          path: /tmp/${{ env.ARM_TC_NAME }}
+          key: arm-tc-${{ env.ARM_TC_NAME }}
+
+      - name: Download Arm GNU Toolchain 9.2 (GLIBC <= 2.30 compatible)
+        if: steps.cache-arm-tc.outputs.cache-hit != 'true'
+        run: |
+          curl -fSL "${ARM_TC_URL}" -o /tmp/arm-tc.tar.xz
+          tar -xf /tmp/arm-tc.tar.xz -C /tmp
+          rm -f /tmp/arm-tc.tar.xz
+
+      - name: Native compile, ABI v2 dirty-rect smoke test & charset sync check
         run: |
           gcc -std=c99 -Os -fPIC -fvisibility=hidden -shared \
             -Wall -Wextra -Werror \
             plugins/ggbond_c/theme_ggbond.c -lm -o /tmp/layout_ggbond_x64.so
           python3 plugins/ggbond_c/render_preview.py \
             --lib /tmp/layout_ggbond_x64.so \
-            --out /tmp/ggbond_preview_ci.png
+            --out /tmp/ggbond_preview_ci.png \
+            --verify-incremental
           test -s /tmp/ggbond_preview_ci.png
 
-      - name: Cross-compile ARM Linux .so (armhf & armel) and verify zero-heap symbols
+          python3 - <<'PY'
+          import pathlib, re, sys
+          src = pathlib.Path("plugins/ggbond_c/theme_ggbond.c").read_text(encoding="utf-8")
+          no_comments = re.sub(r"/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
+          strings = re.findall(r'"((?:\\.|[^"\\])*)"', no_comments)
+          actual = "".join(sorted({ch for s in strings for ch in s if "\u4e00" <= ch <= "\u9fff"}))
+          expected = pathlib.Path("plugins/ggbond_c/charset_zh.txt").read_text(encoding="utf-8").strip()
+          if actual != expected:
+              print(f"ERROR: charset_zh.txt mismatch!\nactual  ({len(actual)}): {actual}\nexpected({len(expected)}): {expected}")
+              sys.exit(1)
+          print(f"[OK] charset_zh.txt synced ({len(actual)} CJK chars)")
+          PY
+
+      - name: Cross-compile SPHE8368-U Cortex-A7 hardfp .so & enforce GLIBC <= 2.30 + zero-heap gates
         run: |
           mkdir -p dist_plugins
-          for pair in \
-            "arm-linux-gnueabihf:layout_ggbond_armhf.so" \
-            "arm-linux-gnueabi:layout_ggbond_armel.so"; do
-            cc="${pair%%:*}-gcc"
-            strip_bin="${pair%%:*}-strip"
-            nm_bin="${pair%%:*}-nm"
-            size_bin="${pair%%:*}-size"
-            out="dist_plugins/${pair##*:}"
+          TC="/tmp/${ARM_TC_NAME}/bin/arm-none-linux-gnueabihf"
+          OUT="dist_plugins/layout_ggbond_armhf.so"
 
-            "$cc" -std=c99 -Os -fPIC -fvisibility=hidden -shared \
-              -Wall -Wextra -Werror \
-              plugins/ggbond_c/theme_ggbond.c -lm -o "$out"
-            "$strip_bin" --strip-unneeded "$out"
-            "$size_bin" "$out"
-            echo "=== Undefined symbols ($out) ==="
-            "$nm_bin" -D -u "$out"
-            if "$nm_bin" -D -u "$out" | grep -Eq '\b(malloc|calloc|realloc|free)\b'; then
-              echo "ERROR: heap allocation symbol detected in $out"
-              exit 1
-            fi
-          done
-          ls -lh dist_plugins/
+          "${TC}-gcc" \
+            -mcpu=cortex-a7 -mthumb -mfpu=neon -mfloat-abi=hard \
+            -std=c99 -Os -fPIC -fvisibility=hidden -shared \
+            -Wall -Wextra -Werror \
+            plugins/ggbond_c/theme_ggbond.c -lm -o "$OUT"
+          "${TC}-strip" --strip-unneeded "$OUT"
+          "${TC}-size" "$OUT"
+          ls -lh "$OUT"
 
-      - name: Upload ARM .so & CI preview artifacts
+          echo "=== Undefined dynamic symbols ==="
+          "${TC}-nm" -D -u "$OUT"
+          if "${TC}-nm" -D -u "$OUT" | grep -Eq '\b(malloc|calloc|realloc|free)\b'; then
+            echo "ERROR: heap allocation symbol detected in $OUT"
+            exit 1
+          fi
+
+          echo "=== ELF symbol version requirements (GLIBC <= 2.30 gate) ==="
+          "${TC}-readelf" -V "$OUT"
+          "${TC}-readelf" -V "$OUT" | python3 - <<'PY'
+          import re, sys
+          text = sys.stdin.read()
+          vers = sorted(set(re.findall(r"GLIBC_(\d+)\.(\d+)", text)), key=lambda x: (int(x[0]), int(x[1])))
+          print("Detected GLIBC versions:", [f"GLIBC_{a}.{b}" for a, b in vers])
+          bad = [f"GLIBC_{a}.{b}" for a, b in vers if (int(a), int(b)) > (2, 30)]
+          if bad:
+              print("ERROR: exceeds SPHE8368-U GLIBC <= 2.30 ceiling:", bad)
+              sys.exit(1)
+          print("[OK] GLIBC <= 2.30 gate passed")
+          PY
+
+      - name: Upload ARM Cortex-A7 .so & CI preview artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ggbond-c-plugin-so
+          name: ggbond-c-plugin-armhf-so
           path: |
-            dist_plugins/*.so
+            dist_plugins/layout_ggbond_armhf.so
             /tmp/ggbond_preview_ci.png

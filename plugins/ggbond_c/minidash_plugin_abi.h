@@ -7,7 +7,14 @@
 extern "C" {
 #endif
 
-#define MINIDASH_PLUGIN_ABI_VERSION 0x00010001u
+/*
+ * ABI v2: adds static/dynamic layer split + dirty-rect reporting (Gal2D::present_rects)
+ * and discrete pre-baked font tier helpers for zero-TTF firmware font_atlas.h bridging.
+ */
+#define MINIDASH_PLUGIN_ABI_VERSION 0x00020001u
+
+/* Maximum dirty rects returned per frame by on_render_dynamic() */
+#define MINIDASH_MAX_DIRTY_RECTS 16
 
 /* Text alignment flags */
 #define MD_ALIGN_LEFT   0u
@@ -18,6 +25,26 @@ extern "C" {
 #define MD_FONT_REGULAR 0u
 #define MD_FONT_BOLD    1u
 #define MD_FONT_HEAVY   2u
+
+/*
+ * Discrete pre-baked bitmap font size tiers (px @ 1024x600 baseline)
+ * so firmware hosts backed by font_atlas.h can snap requested sizes cleanly.
+ */
+#define MD_FONT_TIER_XS     0u  /* ~11-12 px: tick labels, small captions */
+#define MD_FONT_TIER_SM     1u  /* ~13-15 px: top/bottom bars, card subtitles, pills */
+#define MD_FONT_TIER_MD     2u  /* ~20-22 px: max/avg speed, secondary stats */
+#define MD_FONT_TIER_LG     3u  /* ~26-28 px: clock, estimated range */
+#define MD_FONT_TIER_XL     4u  /* ~38-52 px: SOC %, power kW, trip km, TPMS bar */
+#define MD_FONT_TIER_SPEED  5u  /* ~110-130 px: central big speed digits */
+
+static inline uint8_t md_quantize_font_tier(float px) {
+    if (px < 12.8f) return MD_FONT_TIER_XS;
+    if (px < 17.5f) return MD_FONT_TIER_SM;
+    if (px < 23.5f) return MD_FONT_TIER_MD;
+    if (px < 33.0f) return MD_FONT_TIER_LG;
+    if (px < 76.0f) return MD_FONT_TIER_XL;
+    return MD_FONT_TIER_SPEED;
+}
 
 /* Telemetry boolean flags bitmask */
 #define MD_FLAG_BLE_CONNECTED (1u << 0)
@@ -45,6 +72,14 @@ static inline uint32_t md_argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
 static inline uint32_t md_with_alpha(uint32_t argb, uint8_t a) {
     return (argb & 0x00FFFFFFu) | ((uint32_t)a << 24);
 }
+
+/* Screen-space dirty rectangle for Gal2D::present_rects() incremental refresh */
+typedef struct {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+} MiniDashRect;
 
 /* Fixed-size telemetry snapshot copied by firmware each frame (zero heap pointers) */
 typedef struct {
@@ -102,7 +137,7 @@ typedef struct MiniDashHostCtx MiniDashHostCtx;
 
 /*
  * Stable C function-pointer table passed from firmware into layout.so.
- * Matches MiniDash's existing software + GC2D primitives (no external vector engine required).
+ * Matches MiniDash's existing software + Gal2D primitives (no external vector engine required).
  */
 typedef struct {
     uint32_t struct_size;
@@ -151,6 +186,14 @@ typedef struct {
     int32_t (*find_sprite)(MiniDashHostCtx *ctx, const char *asset_name);
     void (*draw_sprite_circle)(MiniDashHostCtx *ctx, int32_t sprite_id,
                                float cx, float cy, float radius);
+
+    /*
+     * Incremental refresh helper (optional, may be NULL for full-frame hosts):
+     * Copies (x, y, w, h) from the host's cached static layer buffer into the active
+     * backbuffer via Gal2D blit / memcpy before the plugin repaints that dirty zone.
+     */
+    void (*restore_static_rect)(MiniDashHostCtx *ctx,
+                                int16_t x, int16_t y, int16_t w, int16_t h);
 } MiniDashHostApi;
 
 /* Plugin descriptor returned by minidash_theme_entry() */
@@ -161,6 +204,24 @@ typedef struct {
     uint32_t    state_size;   /* Host allocates zeroed state buffer of this size */
 
     int  (*on_init)(void *state, MiniDashHostCtx *ctx, const MiniDashHostApi *api);
+
+    /*
+     * Static layer pass (called once after theme load / screen resize / theme palette change):
+     * Renders invariant background, frames, tracks, dividers, and static chrome into host static_fb.
+     */
+    void (*on_render_static)(void *state, MiniDashHostCtx *ctx,
+                             const MiniDashHostApi *api, const MiniDashTelemetry *t);
+
+    /*
+     * Dynamic incremental pass (called every frame at >= 45 FPS):
+     * Calls api->restore_static_rect() for each modified zone, redraws only changed telemetry,
+     * writes dirty rectangles to dirty_out[0..max_dirty-1], and returns the count written.
+     */
+    int  (*on_render_dynamic)(void *state, MiniDashHostCtx *ctx,
+                              const MiniDashHostApi *api, const MiniDashTelemetry *t,
+                              MiniDashRect *dirty_out, int max_dirty);
+
+    /* Convenience full-frame entry (equivalent to on_render_static + full on_render_dynamic) */
     void (*on_render)(void *state, MiniDashHostCtx *ctx,
                       const MiniDashHostApi *api, const MiniDashTelemetry *t);
 } MiniDashThemePlugin;
